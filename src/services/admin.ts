@@ -614,14 +614,18 @@ export async function getAdminSupportTickets(params?: {
   if (params?.category && params.category !== 'ALL') q.set('category', params.category)
   if (params?.search) q.set('search', params.search)
   if (params?.is_archived !== undefined) q.set('is_archived', String(params.is_archived))
-  if (params?.limit) q.set('limit', String(params.limit))
-  if (params?.skip) q.set('skip', String(params.skip))
+  if (params?.limit !== undefined) q.set('limit', String(params.limit))
+  if (params?.skip !== undefined) q.set('skip', String(params.skip))
   const qs = q.toString()
-  return apiClient<{ tickets: SupportTicket[]; total: number }>(`/support/tickets${qs ? `?${qs}` : ''}`)
+  return apiClient<{ tickets: SupportTicket[]; total: number }>(`/support/tickets${qs ? `?${qs}` : ''}`, {
+    cache: 'no-store',
+  })
 }
 
 export async function getAdminSupportTicketCounts(): Promise<{ active: number; archived: number; total: number }> {
-  return apiClient<{ active: number; archived: number; total: number }>('/support/tickets/counts')
+  return apiClient<{ active: number; archived: number; total: number }>('/support/tickets/counts', {
+    cache: 'no-store',
+  })
 }
 
 export async function updateSupportTicket(

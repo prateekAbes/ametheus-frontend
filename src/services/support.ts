@@ -90,19 +90,25 @@ export interface SupportTicket {
 }
 
 export async function getSupportTicketDetails(ticketId: string): Promise<SupportTicket> {
-  return apiClient<SupportTicket>(`/support/tickets/${ticketId}`)
+  return apiClient<SupportTicket>(`/support/tickets/${ticketId}`, { cache: 'no-store' })
 }
 
-export async function getSupportTickets(): Promise<SupportTicket[]> {
+export async function getSupportTickets(options?: {
+  isArchived?: boolean
+  limit?: number
+  skip?: number
+}): Promise<SupportTicket[]> {
   try {
-    return await apiClient<SupportTicket[]>('/support/my-tickets')
+    const params = new URLSearchParams()
+    if (options?.isArchived !== undefined) params.set('is_archived', String(options.isArchived))
+    if (options?.limit !== undefined) params.set('limit', String(options.limit))
+    if (options?.skip !== undefined) params.set('skip', String(options.skip))
+    const qs = params.toString()
+    return await apiClient<SupportTicket[]>(`/support/my-tickets${qs ? `?${qs}` : ''}`, {
+      cache: 'no-store',
+    })
   } catch {
-    try {
-      const res = await apiClient<{ tickets: SupportTicket[] }>('/support/tickets')
-      return res.tickets || []
-    } catch {
-      return []
-    }
+    return []
   }
 }
 
@@ -158,9 +164,11 @@ export interface UserSupportGroup {
 export async function getUsersWithSupportTickets(search?: string, isArchived: boolean = false): Promise<UserSupportGroup[]> {
   const params = new URLSearchParams()
   if (search) params.set('search', search)
-  if (isArchived) params.set('is_archived', 'true')
+  params.set('is_archived', String(isArchived))
   const qs = params.toString()
-  return apiClient<UserSupportGroup[]>(`/support/users-with-tickets${qs ? `?${qs}` : ''}`)
+  return apiClient<UserSupportGroup[]>(`/support/users-with-tickets${qs ? `?${qs}` : ''}`, {
+    cache: 'no-store',
+  })
 }
 
 export async function archiveSupportTicket(ticketId: string, reason?: string): Promise<SupportTicket> {

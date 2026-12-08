@@ -5,8 +5,8 @@ import { Hud } from '../ui'
 interface ParticipantsRostersProps {
   isSolo: boolean
   rosters?: TournamentRoster[]
-  registeredCount: number
-  maxCapacity: number
+  registeredCount?: number | null
+  maxCapacity?: number | null
   currentRoundName?: string
   roundParticipants?: string[]
 }
@@ -38,32 +38,20 @@ export function ParticipantsRosters({
     })
   }, [activeRosters, search])
 
-  const participantLabel = isSolo ? 'Solo Contenders' : 'Teams & Squads'
-
   return (
     <div className="space-y-6">
       {/* Header & Stats bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/10 pb-4">
         <div>
-          <div className="flex items-center gap-2">
-            <span className="size-2 rounded-full bg-cyan" />
-            <Hud className="text-cyan">{isSolo ? 'CONFIRMED CONTENDERS' : 'OFFICIAL SQUAD ROSTERS'}</Hud>
-          </div>
-          <h2 className="mt-1 font-display text-2xl sm:text-3xl font-black uppercase text-ink">
-            {isSolo ? 'Individual Contenders' : 'Confirmed Team Rosters'}
+          <h2 className="font-display text-2xl sm:text-3xl font-black uppercase text-ink">
+            {isSolo ? 'Contenders' : 'Team Rosters'}
           </h2>
-          <p className="text-xs text-dim font-mono">
-            Verified participant registrations confirmed by tournament arbiters. Complete player line-ups and handles.
-          </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div className="border border-white/10 bg-surface px-3 py-1.5 font-mono text-xs">
-            <span className="text-dim">Slots: </span>
-            <span className="text-cyan font-bold">
-              {registeredCount} / {maxCapacity} {isSolo ? 'Players' : 'Teams'}
-            </span>
-          </div>
+        <div className="flex flex-wrap items-center gap-4">
+          <span className="font-mono text-xs text-dim">
+            Slots: <span className="text-ink font-semibold">{registeredCount ?? activeRosters.length}/{maxCapacity ?? '—'}</span>
+          </span>
           {currentRoundName && (
             <div className="border border-cyan/30 bg-cyan/10 px-3 py-1.5 font-mono text-xs text-cyan">
               <span>Current Round: {currentRoundName}</span>
@@ -103,9 +91,6 @@ export function ParticipantsRosters({
       {activeRosters.length === 0 ? (
         <div className="border border-dashed border-white/10 bg-void p-8 text-center">
           <Hud className="text-dim">NO CONFIRMED PARTICIPANTS YET</Hud>
-          <p className="mt-2 text-xs text-dim font-mono">
-            Participant roster details will be officially announced as registrations lock before tournament kickoff.
-          </p>
         </div>
       ) : isSolo ? (
         /* Solo Contenders View */
@@ -176,25 +161,40 @@ export function ParticipantsRosters({
                     : 'border-white/10 bg-surface/40 hover:border-white/20'
                 }`}
               >
-                {/* Team Card Header */}
+                    {/* Team Card Header */}
                 <div className="flex items-start justify-between gap-3 border-b border-white/10 pb-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs text-cyan font-bold">
-                        {teamTag}
-                      </span>
-                      {isPlayingCurrent && (
-                        <span className="border border-live/40 bg-live/10 px-1.5 py-0.5 font-mono text-[9px] uppercase text-live">
-                          In Round
-                        </span>
-                      )}
+                  <div className="flex items-center gap-3 min-w-0">
+                    {team.logo_url ? (
+                      <img
+                        src={team.logo_url}
+                        alt={teamName}
+                        className="size-9 shrink-0 rounded object-cover border border-white/10"
+                      />
+                    ) : (
+                      <div className="grid size-9 shrink-0 place-items-center rounded bg-white/10 font-mono text-xs font-bold text-cyan">
+                        {teamName.charAt(0).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        {teamTag && (
+                          <span className="font-mono text-xs text-cyan font-bold">
+                            {teamTag}
+                          </span>
+                        )}
+                        {isPlayingCurrent && (
+                          <span className="border border-live/40 bg-live/10 px-1.5 py-0.5 font-mono text-[9px] uppercase text-live">
+                            In Round
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="mt-0.5 font-display text-lg font-black uppercase text-ink truncate">
+                        {teamName}
+                      </h3>
                     </div>
-                    <h3 className="mt-0.5 font-display text-lg font-black uppercase text-ink truncate max-w-[200px]">
-                      {teamName}
-                    </h3>
                   </div>
-                  <span className="border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[10px] text-dim">
-                    Squad #{idx + 1}
+                  <span className="shrink-0 border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[10px] text-dim">
+                    #{idx + 1}
                   </span>
                 </div>
 
@@ -226,7 +226,7 @@ export function ParticipantsRosters({
                       </div>
                     ) : (
                       <span className="font-mono text-xs text-dim italic">
-                        Roster verified with team captain
+                        No players listed
                       </span>
                     )}
                   </div>

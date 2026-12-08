@@ -56,10 +56,11 @@ export function FinalResultsView({
               <h2 className="font-display text-3xl sm:text-4xl font-black uppercase text-ink tracking-tight">
                 {championName}
               </h2>
-              <p className="font-mono text-xs text-dim">
-                Sanctioned tournament winner verified by Ametheus arbiter panel.
-                {formattedDate && ` Concluded on ${formattedDate}.`}
-              </p>
+              {formattedDate && (
+                <p className="font-mono text-xs text-dim">
+                  Concluded on {formattedDate}.
+                </p>
+              )}
             </div>
 
             {champion?.prize_inr && champion.prize_inr > 0 ? (
@@ -101,23 +102,21 @@ export function FinalResultsView({
       <section className="border border-white/10 bg-surface/40 p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-4">
           <div>
-            <Hud className="text-cyan">FINAL STANDINGS & PLACEMENT</Hud>
-            <h3 className="mt-1 font-display text-xl font-black uppercase text-ink">
-              Official Tournament Results
+            <h3 className="font-display text-xl font-black uppercase text-ink">
+              Final Standings
             </h3>
-            <p className="text-xs text-dim font-mono">
-              Final verified scores, eliminations, and rankings finalized by platform arbiters.
-            </p>
           </div>
-          <span className="font-mono text-xs text-ok border border-ok/30 bg-ok/10 px-3 py-1">
-            ✓ Finalized & Confirmed
-          </span>
+          {sortedStandings.length > 0 && (
+            <span className="font-mono text-xs text-ok border border-ok/30 bg-ok/10 px-3 py-1">
+              ✓ Finalized
+            </span>
+          )}
         </div>
 
         {sortedStandings.length === 0 ? (
           <div className="border border-dashed border-white/10 bg-void/50 p-6 text-center">
             <p className="font-mono text-xs text-dim">
-              Final standings and award allocations are currently being compiled by the match referee panel.
+              No final standings recorded yet.
             </p>
           </div>
         ) : (

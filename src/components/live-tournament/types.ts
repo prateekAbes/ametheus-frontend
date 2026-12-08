@@ -8,6 +8,10 @@ export interface LiveTournamentItem extends NormalizedTournament {
   competitionFormat: CompetitionFormat
   participantFormat: ParticipantFormat
   lifecycleStatus: TournamentLifecycle
+  competitionStructure?: string | null
+  participationModeRaw?: string | null
+  confirmedTeamsRaw?: number | null
+  maxTeamsRaw?: number | null
   streamUrl?: string | null
 }
 
@@ -44,7 +48,8 @@ export interface KnockoutMatchParticipant {
   id?: string
   name: string
   tag?: string
-  score?: number
+  avatarUrl?: string
+  score?: number | string
   isWinner?: boolean
   isConditional?: boolean
   conditionalLabel?: string

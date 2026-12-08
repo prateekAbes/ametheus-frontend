@@ -2,7 +2,6 @@ import { useMemo } from 'react'
 import { Link } from 'react-router'
 import type { LiveTournamentItem } from './types'
 import { Hud, Dot } from '../ui'
-import { inr } from '../../lib/data'
 
 interface LiveTournamentCardProps {
   tournament: LiveTournamentItem
@@ -12,7 +11,6 @@ interface LiveTournamentCardProps {
 export function LiveTournamentCard({ tournament, onSelect }: LiveTournamentCardProps) {
   const isLive = tournament.lifecycleStatus === 'LIVE'
   const isCompleted = tournament.lifecycleStatus === 'COMPLETED'
-  const isScheduled = tournament.lifecycleStatus === 'SCHEDULED'
 
   const formattedDate = useMemo(() => {
     const raw = tournament.startDate || tournament.startsAt

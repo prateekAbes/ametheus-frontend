@@ -64,12 +64,12 @@ export function LiveBroadcast({ streamUrl, title, isLive }: LiveBroadcastProps) 
           {isLive ? (
             <>
               <Dot c="bg-live" pulse />
-              <Hud className="text-live font-bold">OFFICIAL LIVE STREAM</Hud>
+              <Hud className="text-live font-bold">LIVE STREAM</Hud>
             </>
           ) : (
             <>
               <Dot c="bg-cyan" />
-              <Hud className="text-cyan">OFFICIAL BROADCAST</Hud>
+              <Hud className="text-cyan">BROADCAST</Hud>
             </>
           )}
           {title && (
@@ -77,11 +77,6 @@ export function LiveBroadcast({ streamUrl, title, isLive }: LiveBroadcastProps) 
               — {title}
             </span>
           )}
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="font-mono text-[10px] uppercase text-dim tracking-wider border border-white/10 px-2 py-0.5">
-            Embed Broadcast Feed
-          </span>
         </div>
       </div>
 

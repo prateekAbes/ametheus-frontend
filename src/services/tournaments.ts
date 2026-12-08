@@ -5,6 +5,8 @@ export interface TournamentRoster {
   name: string
   captain: string
   members: string[]
+  logo_url?: string | null
+  avatar_url?: string | null
 }
 
 export interface TournamentMatchSummary {
@@ -59,6 +61,11 @@ export interface Tournament {
   community_link?: string
   starts_at?: string
   participation_mode?: string
+  competition_structure?: string | null
+  match_structure?: string | null
+  match_format?: string | null
+  tournament_type?: string | null
+  confirmed_teams?: number
   capacity_label?: string
   server_region?: string
   media_config?: Record<string, any>
@@ -207,7 +214,7 @@ export function normalizeTournament(t: Tournament): NormalizedTournament {
 
   const confirmedTeams = (t as any).confirmed_teams !== undefined ? Number((t as any).confirmed_teams) : regCount
   const reservedTeams = (t as any).reserved_teams !== undefined ? Number((t as any).reserved_teams) : 0
-  const maxTeams = t.max_teams || (t as any).maxTeams || 16
+  const maxTeams = t.max_teams ?? (t as any).maxTeams ?? 16
   const availableSlots = (t as any).available_slots !== undefined ? Number((t as any).available_slots) : Math.max(0, maxTeams - confirmedTeams - reservedTeams)
 
   const bannerUrl = t.banner_url || (t as any).bannerUrl || ''

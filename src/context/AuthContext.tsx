@@ -43,7 +43,7 @@ interface AuthContextValue {
   isPlayer: boolean
   isOrganizer: boolean
   isSuperAdmin: boolean
-  refreshProfile: () => Promise<void>
+  refreshProfile: () => Promise<UserProfile | null>
   updateLocalProfile: (updates: Partial<UserProfile>) => void
 }
 
@@ -58,7 +58,7 @@ const AuthContext = createContext<AuthContextValue>({
   isPlayer: false,
   isOrganizer: false,
   isSuperAdmin: false,
-  refreshProfile: async () => {},
+  refreshProfile: async () => null,
   updateLocalProfile: () => {},
 })
 
@@ -135,7 +135,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [user?.primaryEmailAddress?.emailAddress])
 
   const loadProfile = useCallback(
-    async (forceSync = false) => {
+    async (forceSync = false): Promise<UserProfile | null> => {
       const devMock = typeof window !== 'undefined' ? (sessionStorage.getItem('ametheus_dev_role') || localStorage.getItem('ametheus_dev_role')) : null
       if (devMock === 'SUPER_ADMIN') {
         let cachedData: any = {}
@@ -144,7 +144,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (cached) cachedData = JSON.parse(cached)
         } catch {}
 
-        setProfile((prev) => ({
+        const devProfile = {
           id: 'admin_dev_123',
           clerk_user_id: 'user_admin_dev_123',
           email: 'admin@ametheus.gg',
@@ -152,16 +152,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           display_name: 'Ametheus Super Admin',
           role: 'SUPER_ADMIN',
           has_chosen_username: true,
-          avatar_url: prev?.avatar_url || cachedData?.avatar_url || '',
-          avatar_source: prev?.avatar_source || cachedData?.avatar_source || 'DEFAULT',
+          avatar_url: profile?.avatar_url || cachedData?.avatar_url || '',
+          avatar_source: profile?.avatar_source || cachedData?.avatar_source || 'DEFAULT',
           ...cachedData,
-        } as any))
+        } as any
+        setProfile(devProfile)
         setIsLoading(false)
-        return
+        return devProfile
       }
 
       // Wait until Clerk auth state is fully resolved
-      if (!isAuthLoaded || !isUserLoaded) return
+      if (!isAuthLoaded || !isUserLoaded) return null
 
       // 1. Not signed in with Clerk: clear profile
       if (!clerkSignedIn || !user) {
@@ -169,18 +170,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isSyncingRef.current = false
         setProfile(null)
         setIsLoading(false)
-        return
+        return null
       }
 
       // If already synced this specific user and not forcing, skip duplicate network call
       if (syncedUserIdRef.current === user.id && !forceSync && profile) {
         setIsLoading(false)
-        return
+        return profile
       }
 
       // If a sync is already in-flight and not forcing, skip duplicate call
       if (isSyncingRef.current && !forceSync) {
-        return
+        return profile
       }
 
       isSyncingRef.current = true
@@ -284,7 +285,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               try {
                 localStorage.setItem(storageKey, JSON.stringify(finalProfile))
               } catch {}
-              return
+              return finalProfile
             }
           }
         } catch (syncErr) {
@@ -311,15 +312,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               try {
                 localStorage.setItem(storageKey, JSON.stringify(finalProfile))
               } catch {}
-              return
+              return finalProfile
             }
           } catch {}
         }
 
         // 4. Offline / network fallback: construct authoritative fallback profile
         const fallbackCanonical = normalizeRole(metadataRole, userEmail)
-        setProfile((prev) => {
-          const base: UserProfile = prev || {
+        const fallbackProfile: UserProfile = {
+          ...(profile || {
             id: user.id,
             clerk_user_id: user.id,
             email: userEmail,
@@ -333,17 +334,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             inr_reserved_paise: 0,
             has_chosen_username: hasChosenUsername,
             needs_username: !hasChosenUsername,
-          }
-          return {
-            ...base,
-            avatar_url: prev?.avatar_url || base.avatar_url,
-            avatar_source: prev?.avatar_source || base.avatar_source,
-            role: fallbackCanonical as any,
-            has_chosen_username: hasChosenUsername,
-            needs_username: !hasChosenUsername,
-          }
-        })
+          }),
+          role: fallbackCanonical as any,
+          has_chosen_username: hasChosenUsername,
+          needs_username: !hasChosenUsername,
+        }
+        setProfile(fallbackProfile)
         syncedUserIdRef.current = user.id
+        return fallbackProfile
       } finally {
         isSyncingRef.current = false
         setIsLoading(false)
@@ -375,8 +373,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [loadProfile])
 
-  const refreshProfile = useCallback(async () => {
-    await loadProfile(true)
+  const refreshProfile = useCallback(async (): Promise<UserProfile | null> => {
+    return await loadProfile(true)
   }, [loadProfile])
 
   const updateLocalProfile = useCallback((updates: Partial<UserProfile>) => {

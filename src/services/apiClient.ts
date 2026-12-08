@@ -148,6 +148,12 @@ function isProtectedEndpoint(endpoint: string, method: string = 'GET'): boolean 
     ep.startsWith('/my/') ||
     ep.includes('/my-registrations') ||
     ep.includes('/my-tickets') ||
+    ep.includes('/tickets/my') ||
+    ep.startsWith('/support/users-with-tickets') ||
+    ep.startsWith('/support/tickets/counts') ||
+    (ep.startsWith('/support/tickets') && m !== 'POST') ||
+    ep.includes('/archive') ||
+    ep.includes('/unarchive') ||
     ep.includes('/register') ||
     ep.includes('/submit-upi-utr') ||
     ep.includes('/check-in') ||
@@ -222,18 +228,31 @@ export async function apiClient<T>(
 
   const { _isRetry, ...fetchOptions } = options
 
+  const shouldAttachTimeout = !fetchOptions.signal
+  const timeoutMs = fetchOptions.body instanceof FormData ? 60000 : 15000
+  const abortController = shouldAttachTimeout ? new AbortController() : null
+  const timeoutHandle = abortController
+    ? setTimeout(() => abortController.abort(), timeoutMs)
+    : null
+
   let response: Response
   try {
     response = await fetch(url, {
       ...fetchOptions,
       headers,
+      signal: fetchOptions.signal || abortController?.signal,
     })
   } catch (netErr: any) {
     console.error(`[API Network Error] ${fetchOptions.method || 'GET'} ${endpoint}:`, netErr)
+    const isAbort = netErr?.name === 'AbortError'
     throw new ApiError(0, {
-      message: 'Unable to connect. Please check your internet connection and try again.',
-      code: 'NETWORK_ERROR',
+      message: isAbort
+        ? 'Request timed out. Please check your connection and try again.'
+        : 'Unable to connect. Please check your internet connection and try again.',
+      code: isAbort ? 'TIMEOUT_ERROR' : 'NETWORK_ERROR',
     })
+  } finally {
+    if (timeoutHandle !== null) clearTimeout(timeoutHandle)
   }
 
   // If unauthorized and we haven't retried yet, request a fresh token

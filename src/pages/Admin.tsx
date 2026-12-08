@@ -563,10 +563,13 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
   const [userSearchTerm, setUserSearchTerm] = useState('')
 
   // Support Tickets User-Centric States
+  const SUPPORT_PAGE_SIZE = 25
   const [supportUsers, setSupportUsers] = useState<UserSupportGroup[]>([])
   const [loadingSupportUsers, setLoadingSupportUsers] = useState(false)
   const [supportSearchTerm, setSupportSearchTerm] = useState('')
   const [supportShowArchived, setSupportShowArchived] = useState(false)
+  const [supportPage, setSupportPage] = useState(1)
+  const [supportTotalTickets, setSupportTotalTickets] = useState(0)
   const [supportTicketCounts, setSupportTicketCounts] = useState<{ active: number; archived: number; total: number }>({ active: 0, archived: 0, total: 0 })
   const [supportViewMode, setSupportViewMode] = useState<'ALL_TICKETS' | 'USER_GROUPS'>('ALL_TICKETS')
   const [expandedSupportUserId, setExpandedSupportUserId] = useState<string | null>(null)
@@ -575,24 +578,75 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
   const [ticketNextStatus, setTicketNextStatus] = useState('WAITING_FOR_USER')
   const [isSubmittingTicketReply, setIsSubmittingTicketReply] = useState(false)
   const threadMessagesEndRef = useRef<HTMLDivElement>(null)
+  const supportShowArchivedRef = useRef(supportShowArchived)
+  const supportSearchTermRef = useRef(supportSearchTerm)
+  const supportPageRef = useRef(supportPage)
+  const supportRequestSeqRef = useRef(0)
 
-  const loadSupportTicketsData = async (showArchived = supportShowArchived, searchTerm = supportSearchTerm) => {
+  supportShowArchivedRef.current = supportShowArchived
+  supportSearchTermRef.current = supportSearchTerm
+  supportPageRef.current = supportPage
+
+  const openTicketThreadModal = async (ticket: any) => {
+    setActiveTicketThread(ticket)
+    setTicketReplyText('')
+    setTicketNextStatus('WAITING_FOR_USER')
+    const tid = ticket?.ticket_id || ticket?.id
+    if (!tid) return
+    try {
+      const fresh = await getSupportTicketDetails(tid)
+      if (fresh) {
+        setActiveTicketThread((prev: any) => {
+          if (!prev) return null
+          const prevTid = prev.ticket_id || prev.id
+          if (prevTid !== tid) return prev
+          return { ...prev, ...fresh }
+        })
+      }
+    } catch {
+      // Keep row data if detail fetch fails
+    }
+  }
+
+  const loadSupportTicketsData = async (
+    showArchived = supportShowArchivedRef.current,
+    searchTerm = supportSearchTermRef.current,
+    page = supportPageRef.current
+  ) => {
+    const reqId = ++supportRequestSeqRef.current
+    const safePage = Math.max(1, page)
+    const skip = (safePage - 1) * SUPPORT_PAGE_SIZE
     setLoadingSupportUsers(true)
     try {
       const [tixRes, uRes, countsRes] = await Promise.all([
-        getAdminSupportTickets({ limit: 100, is_archived: showArchived, search: searchTerm || undefined }),
-        getUsersWithSupportTickets(searchTerm || undefined, showArchived),
+        getAdminSupportTickets({
+          limit: SUPPORT_PAGE_SIZE,
+          skip,
+          is_archived: showArchived,
+          search: searchTerm.trim() || undefined,
+        }),
+        getUsersWithSupportTickets(searchTerm.trim() || undefined, showArchived),
         getAdminSupportTicketCounts().catch(() => ({ active: 0, archived: 0, total: 0 })),
       ])
+      if (reqId !== supportRequestSeqRef.current) return
       setTickets(tixRes.tickets || [])
+      setSupportTotalTickets(tixRes.total ?? (tixRes.tickets?.length || 0))
       setSupportUsers(uRes || [])
       if (countsRes) setSupportTicketCounts(countsRes)
     } catch (err) {
       console.warn('Failed to load support tickets:', err)
     } finally {
-      setLoadingSupportUsers(false)
+      if (reqId === supportRequestSeqRef.current) {
+        setLoadingSupportUsers(false)
+      }
     }
   }
+
+  useEffect(() => {
+    if (tab === 'SUPPORT TICKETS') {
+      loadSupportTicketsData(supportShowArchived, supportSearchTerm, supportPage)
+    }
+  }, [tab])
 
   // Live auto-polling for active support ticket thread every 5 seconds
   useEffect(() => {
@@ -720,13 +774,18 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
         getFeaturedTournament().catch(() => null),
         getAdminUpiAccounts().catch(() => []),
         getAdminPayouts().catch(() => []),
-        getAdminSupportTickets({ limit: 100, is_archived: false }).then((r) => r?.tickets || []).catch(() => []),
+        getAdminSupportTickets({
+          limit: SUPPORT_PAGE_SIZE,
+          skip: (Math.max(1, supportPageRef.current) - 1) * SUPPORT_PAGE_SIZE,
+          is_archived: supportShowArchivedRef.current,
+          search: supportSearchTermRef.current.trim() || undefined,
+        }).catch(() => ({ tickets: [], total: 0 })),
         getRegulations().catch(() => []),
         getEmailSystemStatusAdmin().catch(() => null),
         getDisputes().catch(() => []),
         getGenres(true).catch(() => []),
         getAdminReviews().catch(() => []),
-        getUsersWithSupportTickets().catch(() => []),
+        getUsersWithSupportTickets(supportSearchTermRef.current.trim() || undefined, supportShowArchivedRef.current).catch(() => []),
         getAdminMatchRequests().catch(() => []),
         getAdminOrganizerEmails().catch(() => []),
         apiClient<any[]>('/teams').catch(() => []),
@@ -750,7 +809,11 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
       setFeaturedTour(fTour)
       setUpiAccounts(Array.isArray(upiList) ? upiList : [])
       setPayouts(Array.isArray(payList) ? payList : [])
-      setTickets(Array.isArray(tixList) ? tixList : ((tixList as any)?.tickets || []))
+      const resolvedTix = Array.isArray(tixList) ? tixList : ((tixList as any)?.tickets || [])
+      setTickets(resolvedTix)
+      if (!Array.isArray(tixList) && typeof (tixList as any)?.total === 'number') {
+        setSupportTotalTickets((tixList as any).total)
+      }
       if (sCounts) setSupportTicketCounts(sCounts)
       if (revAnalytics) setRevenueAnalytics(revAnalytics)
       setRegulations(Array.isArray(regList) ? regList : [])
@@ -4239,12 +4302,13 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                 <p className="text-xs text-dim">Inspect inquiry threads, review category issues, dispatch email replies, and archive closed cases.</p>
               </div>
               <div className="flex items-center gap-3">
-                <Hud className="text-dim">{filteredTickets.length} TICKETS DISPLAYED</Hud>
+                <Hud className="text-dim">{filteredTickets.length} OF {supportTotalTickets} TICKETS</Hud>
                 <button
-                  onClick={() => loadSupportTicketsData(supportShowArchived, supportSearchTerm)}
-                  className="border border-white/15 bg-surface px-3 py-1 font-mono text-xs uppercase hover:border-cyan text-ink"
+                  onClick={() => loadSupportTicketsData(supportShowArchived, supportSearchTerm, supportPage)}
+                  disabled={loadingSupportUsers}
+                  className="border border-white/15 bg-surface px-3 py-1 font-mono text-xs uppercase hover:border-cyan text-ink disabled:opacity-50"
                 >
-                  Refresh
+                  {loadingSupportUsers ? 'Loading...' : 'Refresh'}
                 </button>
               </div>
             </div>
@@ -4282,7 +4346,8 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                 <button
                   onClick={() => {
                     setSupportShowArchived(false)
-                    loadSupportTicketsData(false, supportSearchTerm)
+                    setSupportPage(1)
+                    loadSupportTicketsData(false, supportSearchTerm, 1)
                   }}
                   className={`border px-3 py-1 font-mono text-xs uppercase transition-colors ${
                     !supportShowArchived
@@ -4295,7 +4360,8 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                 <button
                   onClick={() => {
                     setSupportShowArchived(true)
-                    loadSupportTicketsData(true, supportSearchTerm)
+                    setSupportPage(1)
+                    loadSupportTicketsData(true, supportSearchTerm, 1)
                   }}
                   className={`border px-3 py-1 font-mono text-xs uppercase transition-colors ${
                     supportShowArchived
@@ -4315,7 +4381,8 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                   onChange={(e) => {
                     const q = e.target.value
                     setSupportSearchTerm(q)
-                    loadSupportTicketsData(supportShowArchived, q)
+                    setSupportPage(1)
+                    loadSupportTicketsData(supportShowArchived, q, 1)
                   }}
                   className="w-full border border-white/15 bg-surface px-3 py-1.5 font-mono text-xs text-ink outline-none focus:border-cyan"
                 />
@@ -4343,7 +4410,11 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                     {filteredTickets.length === 0 ? (
                       <tr>
                         <td colSpan={9} className="p-12 text-center text-dim font-mono text-xs">
-                          NO SUPPORT TICKETS FOUND MATCHING CRITERIA.
+                          {loadingSupportUsers
+                            ? 'LOADING SUPPORT TICKETS...'
+                            : supportShowArchived
+                            ? 'NO ARCHIVED SUPPORT TICKETS FOUND.'
+                            : 'NO ACTIVE SUPPORT TICKETS FOUND MATCHING CRITERIA.'}
                         </td>
                       </tr>
                     ) : (
@@ -4404,11 +4475,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                             </td>
                             <td className="p-3 text-right whitespace-nowrap space-x-1">
                               <button
-                                onClick={() => {
-                                  setActiveTicketThread(t)
-                                  setTicketReplyText('')
-                                  setTicketNextStatus('WAITING_FOR_USER')
-                                }}
+                                onClick={() => openTicketThreadModal(t)}
                                 className="border border-cyan bg-cyan/15 px-2.5 py-1 text-[11px] text-cyan hover:bg-cyan/30 uppercase"
                               >
                                 Thread
@@ -4437,7 +4504,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                                       await archiveSupportTicket(tid)
                                       showToast(`Ticket ${tid} archived.`)
                                     }
-                                    await loadSupportTicketsData(supportShowArchived, supportSearchTerm)
+                                    await loadSupportTicketsData(supportShowArchived, supportSearchTerm, supportPage)
                                   } catch (err: any) {
                                     alert(err.message || 'Archive operation failed')
                                   }
@@ -4458,6 +4525,43 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                     )}
                   </tbody>
                 </table>
+                {supportTotalTickets > SUPPORT_PAGE_SIZE && (
+                  <div className="flex items-center justify-between border-t border-white/10 bg-white/[0.02] px-4 py-3 font-mono text-xs">
+                    <span className="text-dim">
+                      Showing {(supportPage - 1) * SUPPORT_PAGE_SIZE + 1}–{Math.min(supportPage * SUPPORT_PAGE_SIZE, supportTotalTickets)} of {supportTotalTickets}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={supportPage <= 1 || loadingSupportUsers}
+                        onClick={() => {
+                          const next = Math.max(1, supportPage - 1)
+                          setSupportPage(next)
+                          loadSupportTicketsData(supportShowArchived, supportSearchTerm, next)
+                        }}
+                        className="border border-white/15 bg-surface px-3 py-1 uppercase text-ink hover:border-cyan disabled:opacity-40 cursor-pointer"
+                      >
+                        Prev
+                      </button>
+                      <span className="text-cyan font-bold">
+                        Page {supportPage} / {Math.max(1, Math.ceil(supportTotalTickets / SUPPORT_PAGE_SIZE))}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={supportPage * SUPPORT_PAGE_SIZE >= supportTotalTickets || loadingSupportUsers}
+                        onClick={() => {
+                          const maxPage = Math.max(1, Math.ceil(supportTotalTickets / SUPPORT_PAGE_SIZE))
+                          const next = Math.min(maxPage, supportPage + 1)
+                          setSupportPage(next)
+                          loadSupportTicketsData(supportShowArchived, supportSearchTerm, next)
+                        }}
+                        className="border border-white/15 bg-surface px-3 py-1 uppercase text-ink hover:border-cyan disabled:opacity-40 cursor-pointer"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -4557,11 +4661,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
 
                                   <div className="flex items-center gap-2 shrink-0">
                                     <button
-                                      onClick={() => {
-                                        setActiveTicketThread(t)
-                                        setTicketReplyText('')
-                                        setTicketNextStatus('WAITING_FOR_USER')
-                                      }}
+                                      onClick={() => openTicketThreadModal(t)}
                                       className="border border-cyan bg-cyan/15 px-3 py-1.5 font-mono text-xs uppercase text-cyan hover:bg-cyan/30"
                                     >
                                       Open Conversation Thread
@@ -4577,7 +4677,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                                             await archiveSupportTicket(tid)
                                             showToast(`Ticket ${tid} archived.`)
                                           }
-                                          await loadSupportTicketsData(supportShowArchived, supportSearchTerm)
+                                          await loadSupportTicketsData(supportShowArchived, supportSearchTerm, supportPage)
                                         } catch (err: any) {
                                           alert(err.message || 'Archive operation failed')
                                         }
@@ -7759,7 +7859,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                           showToast(`Ticket ${tid} archived.`)
                         }
                         setActiveTicketThread((prev: any) => prev ? { ...prev, is_archived: !isCurrentlyArchived } : null)
-                        await loadSupportTicketsData(supportShowArchived, supportSearchTerm)
+                        await loadSupportTicketsData(supportShowArchived, supportSearchTerm, supportPage)
                       } catch (err: any) {
                         alert(err.message || 'Archive operation failed')
                       }
@@ -7973,7 +8073,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                         setActiveTicketThread(updated)
                         setTicketReplyText('')
                         showToast('Reply dispatched to contender!')
-                        loadSupportTicketsData(supportShowArchived, supportSearchTerm)
+                        loadSupportTicketsData(supportShowArchived, supportSearchTerm, supportPage)
                       } catch (err: any) {
                         alert(err.message || 'Failed to send reply')
                       } finally {

@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import { Link } from 'react-router'
 import type { LiveTournamentItem, BattleRoyaleRound, KnockoutRound, FinalStandingRecord } from './types'
 import { LiveBroadcast } from './LiveBroadcast'
@@ -6,8 +6,12 @@ import { BattleRoyaleView } from './BattleRoyaleView'
 import { KnockoutView } from './KnockoutView'
 import { ParticipantsRosters } from './ParticipantsRosters'
 import { FinalResultsView } from './FinalResultsView'
-import { Hud, Dot } from '../ui'
-import { inr } from '../../lib/data'
+import { Dot } from '../ui'
+import {
+  formatCompetitionStructure,
+  formatParticipationMode,
+  mapBackendKnockoutRounds,
+} from './liveTournamentHelpers'
 
 interface LiveTournamentDetailProps {
   tournament: LiveTournamentItem
@@ -34,25 +38,26 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
 
   const [activeTab, setActiveTab] = useState<string>(TABS[0])
 
-  const formattedDate = useMemo(() => {
-    const raw = tournament.startDate || tournament.startsAt
-    if (!raw) return 'Schedule Pending'
-    try {
-      const d = new Date(raw)
-      if (isNaN(d.getTime())) return 'Schedule Pending'
-      return d.toLocaleDateString('en-IN', {
-        weekday: 'short',
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: true,
-      })
-    } catch {
-      return 'Schedule Pending'
+  useEffect(() => {
+    if (!TABS.includes(activeTab)) {
+      setActiveTab(TABS[0])
     }
-  }, [tournament.startDate, tournament.startsAt])
+  }, [TABS, activeTab])
+
+  const participationFormatLabel = useMemo(() => {
+    return formatParticipationMode(
+      tournament.participationModeRaw ?? (tournament as any).participation_mode
+    )
+  }, [tournament])
+
+  const competitionStructureLabel = useMemo(() => {
+    const raw =
+      tournament.competitionStructure ??
+      (tournament as any).competition_structure ??
+      (tournament as any).match_structure ??
+      (tournament as any).tournament_type
+    return formatCompetitionStructure(raw)
+  }, [tournament])
 
   // Extract Battle Royale rounds from tournament object if available
   const brRounds: BattleRoyaleRound[] = useMemo(() => {
@@ -89,53 +94,18 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
       }))
     }
 
-    // 3. Fallback based on tournament status
-    return [
-      {
-        id: 'round-1',
-        roundNumber: 1,
-        name: 'Round 1 — Opening Lobby',
-        status: isLive ? 'LIVE' : isCompleted ? 'COMPLETED' : 'UPCOMING',
-        mapName: 'Official Sanctioned Map',
-        participants: [],
-      },
-    ]
+    return []
   }, [isBattleRoyale, tournament, isLive, isCompleted])
 
   // Extract Knockout rounds and matches from tournament object if available
   const koRounds: KnockoutRound[] = useMemo(() => {
     if (isBattleRoyale) return []
-
-    // 1. Check bracket_rounds or matches_summary
-    if (Array.isArray((tournament as any).bracket_rounds) && (tournament as any).bracket_rounds.length > 0) {
-      return (tournament as any).bracket_rounds.map((r: any, rIdx: number) => ({
-        id: r.id || `ko-round-${rIdx + 1}`,
-        roundNumber: r.round || rIdx + 1,
-        name: r.name || r.round_name || `Round ${rIdx + 1}`,
-        status: r.status || (isLive ? 'LIVE' : isCompleted ? 'COMPLETED' : 'SCHEDULED'),
-        matches: Array.isArray(r.matches)
-          ? r.matches.map((m: any, mIdx: number) => ({
-              id: m.id || `m-${rIdx}-${mIdx}`,
-              matchNumber: mIdx + 1,
-              name: m.name || `Match 0${mIdx + 1}`,
-              status: m.status || 'SCHEDULED',
-              participantA: {
-                name: m.team_a_name || m.team1_name || 'Team 1',
-                score: m.team_a_score,
-                isWinner: m.winner_id && (m.winner_id === m.team_a_id || m.winner_name === m.team_a_name),
-              },
-              participantB: {
-                name: m.team_b_name || m.team2_name || 'Team 2',
-                score: m.team_b_score,
-                isWinner: m.winner_id && (m.winner_id === m.team_b_id || m.winner_name === m.team_b_name),
-              },
-            }))
-          : [],
-      }))
-    }
-
-    return []
-  }, [isBattleRoyale, tournament, isLive, isCompleted])
+    const rawRounds =
+      Array.isArray(tournament.bracketRounds) && tournament.bracketRounds.length > 0
+        ? tournament.bracketRounds
+        : (tournament as any).bracket_rounds
+    return mapBackendKnockoutRounds(rawRounds, tournament.lifecycleStatus)
+  }, [isBattleRoyale, tournament])
 
   // Extract Final standings
   const finalStandings: FinalStandingRecord[] = useMemo(() => {
@@ -180,76 +150,25 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
           {isLive ? (
             <span className="flex items-center gap-1.5 border border-live/80 bg-live/10 px-2.5 py-1 font-mono text-xs font-bold uppercase text-live">
               <Dot c="bg-live" pulse />
-              LIVE MATCHES ACTIVE
+              LIVE
             </span>
           ) : isCompleted ? (
             <span className="border border-ok/40 bg-ok/10 px-2.5 py-1 font-mono text-xs font-bold uppercase text-ok">
-              ✓ TOURNAMENT CONCLUDED
+              COMPLETED
             </span>
           ) : (
             <span className="border border-white/10 bg-white/5 px-2.5 py-1 font-mono text-xs uppercase text-dim">
-              SCHEDULED COMPETITION
+              SCHEDULED
             </span>
           )}
         </div>
       </div>
 
-      {/* Hero Header & Tournament Specs */}
-      <div className="border border-white/10 bg-surface/50 p-6 sm:p-8">
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6">
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-              <span className="text-cyan font-bold">{tournament.gameName}</span>
-              <span className="text-white/20">·</span>
-              <span className="border border-white/10 bg-white/5 px-2 py-0.5 text-dim">
-                {isBattleRoyale ? 'Battle Royale' : 'Knockout'}
-              </span>
-              <span className="border border-white/10 bg-white/5 px-2 py-0.5 text-dim">
-                {isSolo ? 'Solo Contenders' : 'Team (Squad)'}
-              </span>
-            </div>
-
-            <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-black uppercase text-ink tracking-tight">
-              {tournament.title}
-            </h1>
-
-            <p className="max-w-2xl text-xs sm:text-sm text-dim leading-relaxed font-mono">
-              {tournament.description ||
-                `Official ${tournament.gameName} tournament circuit sanctioned by Ametheus. Verified arbiters, real-time live progression, and sanctioned results.`}
-            </p>
-          </div>
-
-          {/* Quick Specs Grid */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-2 shrink-0 font-mono text-xs">
-            <div className="border border-white/10 bg-void p-3.5">
-              <span className="block text-[10px] uppercase text-dim">Start Time</span>
-              <span className="text-ink font-bold block truncate" title={formattedDate}>
-                {formattedDate}
-              </span>
-            </div>
-
-            <div className="border border-white/10 bg-void p-3.5">
-              <span className="block text-[10px] uppercase text-dim">Registered Contenders</span>
-              <span className="text-cyan font-bold block truncate">
-                {tournament.registeredTeams} / {tournament.maxTeams} {isSolo ? 'Players' : 'Squads'}
-              </span>
-            </div>
-
-            <div className="border border-white/10 bg-void p-3.5">
-              <span className="block text-[10px] uppercase text-dim">Prize Pool</span>
-              <span className="text-ok font-bold block truncate">
-                {tournament.prizePoolInr > 0 ? inr(tournament.prizePoolInr) : 'Official Sanction'}
-              </span>
-            </div>
-
-            <div className="border border-white/10 bg-void p-3.5">
-              <span className="block text-[10px] uppercase text-dim">Format</span>
-              <span className="text-ink font-bold block truncate">
-                {isBattleRoyale ? 'Battle Royale Rounds' : 'Knockout Fixtures'}
-              </span>
-            </div>
-          </div>
-        </div>
+      {/* Hero Header */}
+      <div className="border border-white/10 bg-surface/50 px-6 py-5 sm:px-8 sm:py-7">
+        <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-black uppercase text-ink tracking-tight break-words">
+          {tournament.title}
+        </h1>
       </div>
 
       {/* Live Broadcast Feed (Rendered ONLY if stream URL is configured) */}
@@ -292,12 +211,7 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
             />
           ) : (
             <KnockoutView
-              isSolo={isSolo}
               rounds={koRounds}
-              tournamentStatus={tournament.lifecycleStatus}
-              confirmedParticipants={
-                tournament.registeredRosters?.map((r) => r.name) || []
-              }
             />
           )}
         </div>
@@ -308,8 +222,8 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
         <ParticipantsRosters
           isSolo={isSolo}
           rosters={tournament.registeredRosters}
-          registeredCount={tournament.registeredTeams}
-          maxCapacity={tournament.maxTeams}
+          registeredCount={tournament.confirmedTeamsRaw ?? tournament.confirmedTeams ?? tournament.registeredTeams}
+          maxCapacity={tournament.maxTeamsRaw ?? tournament.maxTeams}
           currentRoundName={brRounds[0]?.name}
         />
       )}
@@ -328,44 +242,37 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
 
       {/* TAB 4: TOURNAMENT INFO & RULES */}
       {activeTab === 'TOURNAMENT INFO' && (
-        <div className="border border-white/10 bg-surface/40 p-6 space-y-6">
-          <div>
-            <Hud className="text-cyan">TOURNAMENT SPECIFICATIONS</Hud>
-            <h3 className="mt-1 font-display text-2xl font-black uppercase text-ink">
-              Official Regulations & Schedule
-            </h3>
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-2 text-xs font-mono">
-            <div className="border border-white/10 bg-void p-4 space-y-1.5">
-              <span className="text-dim uppercase text-[10px] block">Competition Structure</span>
-              <p className="text-ink font-bold">
-                {isBattleRoyale ? 'Battle Royale (Multi-Round Lobby Scoring)' : 'Knockout (Single Elimination Bracket)'}
-              </p>
-              <p className="text-dim text-[11px] pt-1">
-                {isBattleRoyale
-                  ? 'All teams participate simultaneously in designated rounds. Final standing is determined by total points accumulated.'
-                  : 'Teams face off in head-to-head fixtures. Losing participants are eliminated while winners advance.'}
+        <div className="border border-white/10 bg-surface/40 p-6 sm:p-8 space-y-8">
+          <div className="grid gap-6 sm:grid-cols-2">
+            <div className="border border-white/10 bg-void p-6 sm:p-7 space-y-2.5">
+              <span className="block font-mono text-xs uppercase tracking-[0.16em] text-dim">
+                Participation Format
+              </span>
+              <p className={`font-display text-2xl sm:text-3xl font-bold uppercase tracking-tight ${
+                participationFormatLabel ? 'text-ink' : 'text-dim'
+              }`}>
+                {participationFormatLabel || 'Not specified'}
               </p>
             </div>
 
-            <div className="border border-white/10 bg-void p-4 space-y-1.5">
-              <span className="text-dim uppercase text-[10px] block">Participant Format</span>
-              <p className="text-ink font-bold">
-                {isSolo ? 'Solo Contenders (1v1 Free-For-All)' : 'Team Roster (Squad/Duo Play)'}
-              </p>
-              <p className="text-dim text-[11px] pt-1">
-                {isSolo
-                  ? 'Individual contenders compete under personal handles without team roster affiliations.'
-                  : 'Official registered rosters with designated team captains and confirmed substitute line-ups.'}
+            <div className="border border-white/10 bg-void p-6 sm:p-7 space-y-2.5">
+              <span className="block font-mono text-xs uppercase tracking-[0.16em] text-dim">
+                Competition Structure
+              </span>
+              <p className={`font-display text-2xl sm:text-3xl font-bold uppercase tracking-tight ${
+                competitionStructureLabel ? 'text-ink' : 'text-dim'
+              }`}>
+                {competitionStructureLabel || 'Not specified'}
               </p>
             </div>
           </div>
 
           {tournament.rules && Array.isArray(tournament.rules) && tournament.rules.length > 0 && (
-            <div className="border-t border-white/10 pt-4">
-              <p className="font-mono text-xs uppercase text-dim tracking-wider mb-2">Rule Highlights:</p>
-              <ul className="list-disc list-inside space-y-1 font-mono text-xs text-ink/80">
+            <div className="border-t border-white/10 pt-6 space-y-3">
+              <span className="block font-mono text-xs uppercase tracking-[0.16em] text-dim">
+                Rules
+              </span>
+              <ul className="list-disc list-inside space-y-2 font-mono text-sm text-ink/85 leading-relaxed">
                 {tournament.rules.map((rule: any, idx: number) => (
                   <li key={idx}>{typeof rule === 'string' ? rule : rule.title || rule.name}</li>
                 ))}

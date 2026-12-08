@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { useParams, useSearchParams, useNavigate } from 'react-router'
-import { Container, Hud, Dot, Chips, EmptyState } from '../components/ui'
+import { Container, Hud, Chips } from '../components/ui'
 import {
   getTournaments,
   getTournamentBySlug,
@@ -18,8 +18,6 @@ import type {
 
 const STATUS_FILTERS = ['ALL', 'LIVE', 'SCHEDULED', 'COMPLETED'] as const
 type StatusFilter = (typeof STATUS_FILTERS)[number]
-
-const GAME_FILTERS = ['All Games', 'BGMI', 'Valorant', 'Free Fire', 'COD Mobile', 'CS2'] as const
 
 /** Normalizes a raw backend tournament into a fully typed LiveTournamentItem */
 function toLiveTournamentItem(t: Tournament): LiveTournamentItem {
@@ -49,6 +47,35 @@ function toLiveTournamentItem(t: Tournament): LiveTournamentItem {
     lifecycleStatus = 'SCHEDULED'
   }
 
+  const rawMatchFmt = String((t as any).match_format || '').trim()
+  const competitionStructure =
+    (t as any).competition_structure ??
+    (rawMatchFmt && !/^(bo|best\s*of\s*)[1235]$/i.test(rawMatchFmt) ? rawMatchFmt : null) ??
+    (t as any).tournament_type ??
+    (t as any).match_structure ??
+    t.format ??
+    null
+
+  const participationModeRaw =
+    (t as any).participation_mode ??
+    (t as any).participationMode ??
+    (t as any).registration_type ??
+    null
+
+  const confirmedTeamsRaw =
+    (t as any).confirmed_teams !== undefined && (t as any).confirmed_teams !== null
+      ? Number((t as any).confirmed_teams)
+      : t.registered_teams !== undefined && t.registered_teams !== null
+      ? Number(t.registered_teams)
+      : null
+
+  const maxTeamsRaw =
+    t.max_teams !== undefined && t.max_teams !== null
+      ? Number(t.max_teams)
+      : (t as any).maxTeams !== undefined && (t as any).maxTeams !== null
+      ? Number((t as any).maxTeams)
+      : null
+
   const streamUrl =
     t.stream_url ||
     t.live_stream_url ||
@@ -61,6 +88,10 @@ function toLiveTournamentItem(t: Tournament): LiveTournamentItem {
     competitionFormat,
     participantFormat,
     lifecycleStatus,
+    competitionStructure,
+    participationModeRaw,
+    confirmedTeamsRaw,
+    maxTeamsRaw,
     streamUrl,
   }
 }
@@ -169,10 +200,17 @@ export default function LiveTournament() {
     })
   }, [tournaments, statusFilter, gameFilter, searchQuery])
 
-  // Count metrics for quick filter badges
-  const liveCount = useMemo(() => tournaments.filter((t) => t.lifecycleStatus === 'LIVE').length, [tournaments])
-  const scheduledCount = useMemo(() => tournaments.filter((t) => t.lifecycleStatus === 'SCHEDULED').length, [tournaments])
-  const completedCount = useMemo(() => tournaments.filter((t) => t.lifecycleStatus === 'COMPLETED').length, [tournaments])
+  // Dynamic game filters derived solely from fetched tournaments (no hardcoded game lists)
+  const gameFilters = useMemo(() => {
+    const uniqueGames = Array.from(
+      new Set(
+        tournaments
+          .map((t) => t.gameName?.trim())
+          .filter((name): name is string => Boolean(name))
+      )
+    ).sort((a, b) => a.localeCompare(b))
+    return ['All Games', ...uniqueGames]
+  }, [tournaments])
 
   const handleSelectTournament = useCallback((item: LiveTournamentItem) => {
     navigate(`/live-tournaments/${item.slug || item.id}`)
@@ -218,6 +256,7 @@ export default function LiveTournament() {
             </div>
           ) : (
             <LiveTournamentDetail
+              key={selectedTournament.id}
               tournament={selectedTournament}
               onBack={handleBackToList}
             />
@@ -229,71 +268,28 @@ export default function LiveTournament() {
           <div className="space-y-8">
             {/* Page Header Block */}
             <div className="border-b border-white/10 pb-8">
-              <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
-                <div>
-                  <div className="flex items-center gap-2.5">
-                    {liveCount > 0 ? (
-                      <>
-                        <Dot c="bg-live" pulse />
-                        <Hud className="text-live font-bold">{liveCount} TOURNAMENT{liveCount === 1 ? '' : 'S'} LIVE NOW</Hud>
-                      </>
-                    ) : (
-                      <>
-                        <Dot c="bg-cyan" />
-                        <Hud className="text-cyan">COMPETITION HUB</Hud>
-                      </>
-                    )}
-                  </div>
-                  <h1 className="mt-2 font-display text-[clamp(2.5rem,5.5vw,4.5rem)] font-black uppercase leading-none text-ink">
-                    Live Tournaments
-                  </h1>
-                  <p className="mt-2 text-xs sm:text-sm text-dim max-w-2xl font-mono leading-relaxed">
-                    Official live esports hub: observe active Battle Royale lobbies, follow single-elimination knockout brackets, stream official broadcasts, and track verified results.
-                  </p>
-                </div>
-
-                {/* Quick Status Count Strip */}
-                <div className="flex flex-wrap gap-2 text-xs font-mono">
-                  <div className="border border-live/30 bg-live/5 px-3 py-1.5 flex items-center gap-2">
-                    <span className="size-1.5 rounded-full bg-live animate-pulse" />
-                    <span className="text-live font-bold">{liveCount} Live</span>
-                  </div>
-                  <div className="border border-white/10 bg-white/5 px-3 py-1.5 text-dim">
-                    <span>{scheduledCount} Scheduled</span>
-                  </div>
-                  <div className="border border-white/10 bg-white/5 px-3 py-1.5 text-dim">
-                    <span>{completedCount} Completed</span>
-                  </div>
-                </div>
+              <div>
+                <h1 className="font-display text-[clamp(2.5rem,5.5vw,4.5rem)] font-black uppercase leading-none text-ink">
+                  Live Tournaments
+                </h1>
               </div>
 
               {/* Status Tabs Bar */}
               <div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-4">
                 <div className="flex flex-wrap gap-1">
-                  {STATUS_FILTERS.map((st) => {
-                    const count =
-                      st === 'ALL'
-                        ? tournaments.length
-                        : st === 'LIVE'
-                        ? liveCount
-                        : st === 'SCHEDULED'
-                        ? scheduledCount
-                        : completedCount
-
-                    return (
-                      <button
-                        key={st}
-                        onClick={() => setStatusFilter(st)}
-                        className={`border px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors ${
-                          statusFilter === st
-                            ? 'border-cyan bg-cyan text-void font-bold'
-                            : 'border-white/10 bg-surface/50 text-dim hover:text-ink hover:border-white/20'
-                        }`}
-                      >
-                        {st} ({count})
-                      </button>
-                    )
-                  })}
+                  {STATUS_FILTERS.map((st) => (
+                    <button
+                      key={st}
+                      onClick={() => setStatusFilter(st)}
+                      className={`border px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors ${
+                        statusFilter === st
+                          ? 'border-cyan bg-cyan text-void font-bold'
+                          : 'border-white/10 bg-surface/50 text-dim hover:text-ink hover:border-white/20'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
                 </div>
 
                 {/* Search Bar */}
@@ -317,41 +313,26 @@ export default function LiveTournament() {
                 </div>
               </div>
 
-              {/* Game Chips Filter */}
-              <div className="mt-4 overflow-x-auto no-scrollbar">
-                <Chips
-                  items={GAME_FILTERS}
-                  value={gameFilter}
-                  onChange={(val) => setGameFilter(val)}
-                />
-              </div>
+              {/* Game Chips Filter (rendered only when API tournaments provide games) */}
+              {gameFilters.length > 1 && (
+                <div className="mt-4 overflow-x-auto no-scrollbar">
+                  <Chips
+                    items={gameFilters}
+                    value={gameFilter}
+                    onChange={(val) => setGameFilter(val)}
+                  />
+                </div>
+              )}
             </div>
 
             {/* Tournaments Grid */}
             {loadingList ? (
-              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-                {[1, 2, 3, 4, 5, 6].map((n) => (
-                  <div
-                    key={n}
-                    className="h-72 border border-white/10 bg-surface/30 animate-pulse"
-                  />
-                ))}
+              <div className="border border-white/10 bg-surface/30 p-12 text-center">
+                <Hud className="text-dim">LOADING TOURNAMENTS...</Hud>
               </div>
             ) : filteredList.length === 0 ? (
               <div className="border border-dashed border-white/15 bg-void p-12 text-center space-y-3">
                 <Hud className="text-dim">NO TOURNAMENTS AVAILABLE</Hud>
-                <h3 className="font-display text-2xl font-black uppercase text-ink">
-                  {statusFilter === 'LIVE'
-                    ? 'No Tournaments Currently Live'
-                    : searchQuery
-                    ? 'No Tournaments Match Your Search'
-                    : 'No Tournaments in This Category'}
-                </h3>
-                <p className="font-mono text-xs text-dim max-w-md mx-auto">
-                  {statusFilter === 'LIVE'
-                    ? 'Check the Scheduled tab for upcoming tournaments or explore concluded events in the Completed tab.'
-                    : 'Try selecting a different status filter or clearing your search term.'}
-                </p>
                 {(statusFilter !== 'ALL' || searchQuery || gameFilter !== 'All Games') && (
                   <div className="pt-2">
                     <button

@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react'
-import type { BattleRoyaleRound, BattleRoyaleScoreRecord } from './types'
+import type { BattleRoyaleRound } from './types'
 import { Hud, Dot } from '../ui'
 
 interface BattleRoyaleViewProps {
@@ -51,31 +51,15 @@ export function BattleRoyaleView({
 
   return (
     <div className="space-y-8">
-      {/* Format Header Description */}
-      <div className="border border-white/10 bg-surface/30 p-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="size-2 rounded-full bg-cyan" />
-              <Hud className="text-cyan">BATTLE ROYALE ROUNDS STRUCTURE</Hud>
-            </div>
-            <h2 className="mt-1 font-display text-2xl font-black uppercase text-ink">
-              Multi-Lobby Round Progression
-            </h2>
-            <p className="mt-1 text-xs text-dim font-mono max-w-2xl">
-              Battle Royale tournaments advance in structured rounds where all participating {participantLabel.toLowerCase()} deploy simultaneously into custom lobbies. Progression is determined strictly by verified placement and elimination scores.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2 text-xs font-mono">
-            <span className="border border-white/10 bg-white/5 px-2.5 py-1 text-dim">
-              Rounds: {rounds.length > 0 ? rounds.length : 'Scheduled Live'}
-            </span>
-            <span className="border border-white/10 bg-white/5 px-2.5 py-1 text-dim">
-              Scoring: Placement + Kills
-            </span>
-          </div>
+      {rounds.length === 0 ? (
+        <div className="border border-dashed border-white/15 bg-void p-10 text-center space-y-2">
+          <Hud className="text-dim">NO ROUNDS SCHEDULED</Hud>
+          <p className="text-xs text-dim font-mono max-w-md mx-auto">
+            Round schedules and lobby results will appear here once configured.
+          </p>
         </div>
-      </div>
+      ) : (
+        <>
 
       {/* 1. CURRENT ROUND SECTION */}
       {currentRound && (
@@ -297,11 +281,8 @@ export function BattleRoyaleView({
         </section>
       )}
 
-      {/* Scoring Reference */}
-      <div className="border border-white/10 bg-void/50 p-4 font-mono text-[11px] text-dim flex flex-wrap items-center justify-between gap-3">
-        <span>Scoring System: #1: 15 pts · #2: 12 pts · #3: 10 pts · #4: 8 pts · #5: 6 pts · 1 pt per Elimination</span>
-        <span className="text-cyan">Official Ametheus Esports Rules</span>
-      </div>
+        </>
+      )}
     </div>
   )
 }

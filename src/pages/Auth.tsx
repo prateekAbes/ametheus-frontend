@@ -1,8 +1,9 @@
-import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import {
   AuthenticateWithRedirectCallback,
   useAuth,
+  useClerk,
   useUser,
 } from '@clerk/react'
 import { useSignIn, useSignUp } from '@clerk/react/legacy'
@@ -25,6 +26,13 @@ import { GAMES } from '../lib/data'
 import { getGames, Game as ApiGame } from '../services/games'
 import { useAuthContext } from '../context/AuthContext'
 import { checkUsernameAvailability, updateUserProfile } from '../services/auth'
+import { useClerkAuthLifecycle } from '../hooks/useClerkAuthLifecycle'
+import {
+  extractClerkErrorMessage,
+  isClerkCancellationError,
+  parseSsoCallbackParams,
+  type AuthFlowKind,
+} from '../hooks/authLifecycleCore'
 
 const Scene3D = lazy(() => import('../components/Scene3D'))
 
@@ -72,6 +80,7 @@ export default function Auth() {
   const navigate = useNavigate()
   const { isSignedIn, profile, refreshProfile } = useAuthContext()
   const { getToken } = useAuth()
+  const clerk = useClerk()
   const { user } = useUser()
   const pathname = location.pathname
 
@@ -127,10 +136,107 @@ export default function Auth() {
 
   const [mode, setMode] = useState<AuthMode>(() => getInitialMode(pathname))
 
+  // Form State
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [username, setUsername] = useState('')
+  const [displayName, setDisplayName] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [verificationCode, setVerificationCode] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [error, setError] = useState('')
+  const [successMessage, setSuccessMessage] = useState('')
+
+  const postAuthRedirectedRef = useRef(false)
+  const postAuthSyncPromiseRef = useRef<Promise<import('../services/auth').UserProfile | null> | null>(null)
+
+  const performSinglePostAuthRedirect = useCallback(
+    async (flowKind?: AuthFlowKind | null) => {
+      if (postAuthRedirectedRef.current) return
+
+      // Verify actual active Clerk session before treating auth as completed
+      const hasLiveSession = Boolean((clerk as any)?.session?.status === 'active' || isSignedIn)
+      if (!hasLiveSession) return
+
+      if (!postAuthSyncPromiseRef.current) {
+        postAuthSyncPromiseRef.current = (async () => {
+          try {
+            return await refreshProfile()
+          } catch {
+            return null
+          }
+        })()
+      }
+      const syncedProfile = await postAuthSyncPromiseRef.current
+
+      if (postAuthRedirectedRef.current) return
+      postAuthRedirectedRef.current = true
+
+      if (flowKind === 'verify') {
+        navigate('/sign-up/continue', { replace: true })
+        return
+      }
+      if (flowKind === 'username') {
+        window.dispatchEvent(new CustomEvent('ametheus:profile_updated'))
+        navigate(destination, { replace: true })
+        return
+      }
+
+      const needsUsername =
+        syncedProfile?.needs_username === true ||
+        (syncedProfile && !syncedProfile.has_chosen_username)
+      if (needsUsername) {
+        navigate('/sign-up/continue', { replace: true })
+        return
+      }
+      navigate(destination, { replace: true })
+    },
+    [clerk, destination, isSignedIn, navigate, refreshProfile]
+  )
+
+  const lifecycle = useClerkAuthLifecycle({
+    onVerifiedSession: performSinglePostAuthRedirect,
+    onNeedsContinuation: () => {
+      if (!postAuthRedirectedRef.current) {
+        postAuthRedirectedRef.current = true
+        navigate('/sign-up/continue', { replace: true })
+      }
+    },
+  })
+
+  const isLoading = lifecycle.isLoading
+  const displayError = error || lifecycle.lifecycleNotice
+
+  // Route & SSO Callback reconciliation (resets stale loading on Back/Forward or route switch)
   useEffect(() => {
-    if (isSsoCallback) return
+    if (isSsoCallback) {
+      const parsed = parseSsoCallbackParams(location.search)
+      if (parsed.status === 'cancelled') {
+        setError(parsed.message)
+        lifecycle.cancelAttempt(parsed.message)
+        return
+      }
+      if (parsed.status === 'failed') {
+        setError(parsed.message)
+        const errAttempt = lifecycle.beginAttempt('sso_callback')
+        lifecycle.failAttempt(errAttempt, parsed.message)
+        return
+      }
+      if (!lifecycle.hasActiveClerkSession()) {
+        if (lifecycle.flowKind !== 'sso_callback' || lifecycle.status !== 'in_progress') {
+          lifecycle.beginAttempt('sso_callback')
+        }
+      } else {
+        void performSinglePostAuthRedirect('sso_callback')
+      }
+      return
+    }
+
     setMode(getInitialMode(pathname))
-  }, [pathname])
+    setError('')
+    setSuccessMessage('')
+    lifecycle.resetToIdle()
+  }, [pathname, location.search, isSsoCallback])
 
   // Canonicalize legacy /login and /signup paths to /sign-in and /sign-up
   useEffect(() => {
@@ -146,16 +252,26 @@ export default function Auth() {
     }
   }, [pathname, location.search, navigate])
 
-  // Handle redirect if user is already signed in
+  // Handle redirect if user is already signed in (verified via active session)
   useEffect(() => {
-    if (isSignedIn) {
-      const needsUsername =
-        profile?.needs_username === true ||
-        (profile && !profile.has_chosen_username)
+    if (!isSignedIn) {
+      postAuthRedirectedRef.current = false
+      postAuthSyncPromiseRef.current = null
+      return
+    }
 
-      if (needsUsername && !isContinuationRoute) {
+    const needsUsername =
+      profile?.needs_username === true ||
+      (profile && !profile.has_chosen_username)
+
+    if (needsUsername && !isContinuationRoute) {
+      if (!postAuthRedirectedRef.current) {
+        postAuthRedirectedRef.current = true
         navigate('/sign-up/continue', { replace: true })
-      } else if (!needsUsername && (isSignInRoute || isSignUpRoute)) {
+      }
+    } else if (!needsUsername && (isSignInRoute || isSignUpRoute)) {
+      if (!postAuthRedirectedRef.current) {
+        postAuthRedirectedRef.current = true
         navigate(destination, { replace: true })
       }
     }
@@ -169,18 +285,6 @@ export default function Auth() {
     navigate,
     destination,
   ])
-
-  // Form State
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [username, setUsername] = useState('')
-  const [displayName, setDisplayName] = useState('')
-  const [showPassword, setShowPassword] = useState(false)
-  const [verificationCode, setVerificationCode] = useState('')
-  const [newPassword, setNewPassword] = useState('')
-  const [isLoading, setIsLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [successMessage, setSuccessMessage] = useState('')
 
   // Real-time username availability validation
   const [usernameStatus, setUsernameStatus] = useState<
@@ -230,8 +334,10 @@ export default function Auth() {
 
   // Social / Google OAuth sign in & sign up
   const handleOAuth = async (strategy: 'oauth_google') => {
+    if (lifecycle.isLoading) return
     setError('')
-    setIsLoading(true)
+    setSuccessMessage('')
+    const attemptId = lifecycle.beginAttempt('oauth')
     try {
       if (mode === 'signup' || isSignUpRoute) {
         if (!isSignUpLoaded || !signUp) {
@@ -255,25 +361,30 @@ export default function Auth() {
         })
       }
     } catch (err: any) {
-      setIsLoading(false)
-      const msg =
-        err?.errors?.[0]?.longMessage ||
-        err?.errors?.[0]?.message ||
-        err?.message ||
-        'Google authentication failed. Please try again.'
-      setError(msg)
+      if (!lifecycle.isCurrentAttempt(attemptId)) return
+      if (isClerkCancellationError(err)) {
+        const msg = 'Google authentication was cancelled. You can choose another sign-in method.'
+        setError(msg)
+        lifecycle.cancelAttempt(msg, attemptId)
+      } else {
+        const msg = extractClerkErrorMessage(err, 'Google authentication failed. Please try again.')
+        setError(msg)
+        lifecycle.failAttempt(attemptId, msg)
+      }
     }
   }
 
   // Standard Email / Password Sign In
   const handleSignIn = async (e: FormEvent) => {
     e.preventDefault()
+    if (lifecycle.isLoading) return
     if (!email || !password) {
       setError('Please enter both email and password.')
       return
     }
-    setIsLoading(true)
     setError('')
+    setSuccessMessage('')
+    const attemptId = lifecycle.beginAttempt('signin')
     try {
       if (!isSignInLoaded || !signIn) {
         throw new Error('Authentication gateway initializing. Please wait a moment.')
@@ -282,30 +393,39 @@ export default function Auth() {
         identifier: email.trim(),
         password,
       })
+      if (!lifecycle.isCurrentAttempt(attemptId)) return
+
       if (result.status === 'complete') {
         await setActive({ session: result.createdSessionId })
-        await refreshProfile()
-        navigate(destination, { replace: true })
+        if (!lifecycle.isCurrentAttempt(attemptId)) return
+        await lifecycle.completeAttempt(attemptId)
       } else if (result.status === 'needs_first_factor') {
-        setError('Additional identity verification is required.')
+        const msg = 'Additional identity verification is required.'
+        setError(msg)
+        lifecycle.failAttempt(attemptId, msg)
       } else {
-        setError(`Authentication status: ${result.status}`)
+        const msg = `Authentication status: ${result.status}`
+        setError(msg)
+        lifecycle.failAttempt(attemptId, msg)
       }
     } catch (err: any) {
-      const msg =
-        err?.errors?.[0]?.longMessage ||
-        err?.errors?.[0]?.message ||
-        err?.message ||
-        'Invalid email or password.'
-      setError(msg)
-    } finally {
-      setIsLoading(false)
+      if (!lifecycle.isCurrentAttempt(attemptId)) return
+      if (isClerkCancellationError(err)) {
+        const msg = 'Sign in was cancelled. Please try again.'
+        setError(msg)
+        lifecycle.cancelAttempt(msg, attemptId)
+      } else {
+        const msg = extractClerkErrorMessage(err, 'Invalid email or password.')
+        setError(msg)
+        lifecycle.failAttempt(attemptId, msg)
+      }
     }
   }
 
   // Standard Email / Password Sign Up
   const handleSignUp = async (e: FormEvent) => {
     e.preventDefault()
+    if (lifecycle.isLoading) return
     if (!email || !password) {
       setError('Please fill in your email and password.')
       return
@@ -314,8 +434,9 @@ export default function Auth() {
       setError('Password must be at least 8 characters long.')
       return
     }
-    setIsLoading(true)
     setError('')
+    setSuccessMessage('')
+    const attemptId = lifecycle.beginAttempt('signup')
     try {
       if (!isSignUpLoaded || !signUp) {
         throw new Error('Authentication gateway initializing. Please wait a moment.')
@@ -324,40 +445,52 @@ export default function Auth() {
         emailAddress: email.trim(),
         password,
       })
+      if (!lifecycle.isCurrentAttempt(attemptId)) return
+
       if (result.status === 'complete') {
         await setSignUpActive({ session: result.createdSessionId })
-        await refreshProfile()
-        navigate(destination, { replace: true })
+        if (!lifecycle.isCurrentAttempt(attemptId)) return
+        await lifecycle.completeAttempt(attemptId)
       } else if (result.unverifiedFields.includes('email_address')) {
         await signUp.prepareEmailAddressVerification({ strategy: 'email_code' })
+        if (!lifecycle.isCurrentAttempt(attemptId)) return
+        lifecycle.resetToIdle()
         setMode('verify-email')
         setSuccessMessage(`A 6-digit confirmation code was sent to ${email}.`)
       } else if (result.status === 'missing_requirements') {
+        lifecycle.resetToIdle()
         navigate('/sign-up/continue')
       } else {
+        lifecycle.resetToIdle()
         setMode('verify-email')
       }
     } catch (err: any) {
-      const msg =
-        err?.errors?.[0]?.longMessage ||
-        err?.errors?.[0]?.message ||
-        err?.message ||
-        'Failed to create account. Please check details and try again.'
-      setError(msg)
-    } finally {
-      setIsLoading(false)
+      if (!lifecycle.isCurrentAttempt(attemptId)) return
+      if (isClerkCancellationError(err)) {
+        const msg = 'Sign up was cancelled. Please try again.'
+        setError(msg)
+        lifecycle.cancelAttempt(msg, attemptId)
+      } else {
+        const msg = extractClerkErrorMessage(
+          err,
+          'Failed to create account. Please check details and try again.'
+        )
+        setError(msg)
+        lifecycle.failAttempt(attemptId, msg)
+      }
     }
   }
 
   // Email Verification Handler
   const handleVerifyEmail = async (e: FormEvent) => {
     e.preventDefault()
+    if (lifecycle.isLoading) return
     if (!verificationCode) {
       setError('Please enter the 6-digit confirmation code.')
       return
     }
-    setIsLoading(true)
     setError('')
+    const attemptId = lifecycle.beginAttempt('verify')
     try {
       if (!isSignUpLoaded || !signUp) {
         throw new Error('Authentication gateway initializing. Please wait a moment.')
@@ -365,34 +498,38 @@ export default function Auth() {
       const result = await signUp.attemptEmailAddressVerification({
         code: verificationCode.trim(),
       })
+      if (!lifecycle.isCurrentAttempt(attemptId)) return
+
       if (result.status === 'complete') {
         await setSignUpActive({ session: result.createdSessionId })
-        await refreshProfile()
-        navigate('/sign-up/continue', { replace: true })
+        if (!lifecycle.isCurrentAttempt(attemptId)) return
+        await lifecycle.completeAttempt(attemptId)
       } else {
-        setError('Verification incomplete. Please check the code and retry.')
+        const msg = 'Verification incomplete. Please check the code and retry.'
+        setError(msg)
+        lifecycle.failAttempt(attemptId, msg)
       }
     } catch (err: any) {
-      const msg =
-        err?.errors?.[0]?.longMessage ||
-        err?.errors?.[0]?.message ||
-        err?.message ||
+      if (!lifecycle.isCurrentAttempt(attemptId)) return
+      const msg = extractClerkErrorMessage(
+        err,
         'Invalid verification code. Please check your email and try again.'
+      )
       setError(msg)
-    } finally {
-      setIsLoading(false)
+      lifecycle.failAttempt(attemptId, msg)
     }
   }
 
   // Password Reset Code Request
   const handleRequestPasswordReset = async (e: FormEvent) => {
     e.preventDefault()
+    if (lifecycle.isLoading) return
     if (!email) {
       setError('Please enter your account email address.')
       return
     }
-    setIsLoading(true)
     setError('')
+    const attemptId = lifecycle.beginAttempt('reset')
     try {
       if (!isSignInLoaded || !signIn) {
         throw new Error('Authentication gateway initializing. Please wait a moment.')
@@ -401,23 +538,22 @@ export default function Auth() {
         strategy: 'reset_password_email_code',
         identifier: email.trim(),
       })
+      if (!lifecycle.isCurrentAttempt(attemptId)) return
+      lifecycle.resetToIdle()
       setMode('reset-password-code')
       setSuccessMessage(`Password recovery code sent to ${email}.`)
     } catch (err: any) {
-      const msg =
-        err?.errors?.[0]?.longMessage ||
-        err?.errors?.[0]?.message ||
-        err?.message ||
-        'Unable to send recovery code. Please check your email.'
+      if (!lifecycle.isCurrentAttempt(attemptId)) return
+      const msg = extractClerkErrorMessage(err, 'Unable to send recovery code. Please check your email.')
       setError(msg)
-    } finally {
-      setIsLoading(false)
+      lifecycle.failAttempt(attemptId, msg)
     }
   }
 
   // Password Reset Confirmation
   const handleResetPassword = async (e: FormEvent) => {
     e.preventDefault()
+    if (lifecycle.isLoading) return
     if (!verificationCode || !newPassword) {
       setError('Please enter the code and a new password.')
       return
@@ -426,8 +562,8 @@ export default function Auth() {
       setError('New password must be at least 8 characters long.')
       return
     }
-    setIsLoading(true)
     setError('')
+    const attemptId = lifecycle.beginAttempt('reset')
     try {
       if (!isSignInLoaded || !signIn) {
         throw new Error('Authentication gateway initializing. Please wait a moment.')
@@ -437,28 +573,32 @@ export default function Auth() {
         code: verificationCode.trim(),
         password: newPassword,
       })
+      if (!lifecycle.isCurrentAttempt(attemptId)) return
+
       if (result.status === 'complete') {
         await setActive({ session: result.createdSessionId })
-        await refreshProfile()
-        navigate(destination, { replace: true })
+        if (!lifecycle.isCurrentAttempt(attemptId)) return
+        await lifecycle.completeAttempt(attemptId)
       } else {
-        setError('Password reset incomplete.')
+        const msg = 'Password reset incomplete.'
+        setError(msg)
+        lifecycle.failAttempt(attemptId, msg)
       }
     } catch (err: any) {
-      const msg =
-        err?.errors?.[0]?.longMessage ||
-        err?.errors?.[0]?.message ||
-        err?.message ||
+      if (!lifecycle.isCurrentAttempt(attemptId)) return
+      const msg = extractClerkErrorMessage(
+        err,
         'Failed to reset password. Please check the code and try again.'
+      )
       setError(msg)
-    } finally {
-      setIsLoading(false)
+      lifecycle.failAttempt(attemptId, msg)
     }
   }
 
   // Contender Username Setup Form Submission
   const handleSaveUsername = async (e: FormEvent) => {
     e.preventDefault()
+    if (lifecycle.isLoading) return
     const cleanUsername = username.trim()
     if (cleanUsername.length < 3) {
       setError('Username must be at least 3 characters.')
@@ -469,9 +609,9 @@ export default function Auth() {
       return
     }
 
-    setIsLoading(true)
     setError('')
     setSuccessMessage('')
+    const attemptId = lifecycle.beginAttempt('username')
 
     try {
       // 1. If completing pending Clerk signup
@@ -480,8 +620,10 @@ export default function Auth() {
           const updatePayload: Record<string, any> = { username: cleanUsername }
           if (password) updatePayload.password = password
           const res = await signUp.update(updatePayload)
+          if (!lifecycle.isCurrentAttempt(attemptId)) return
           if (res.status === 'complete') {
             await setSignUpActive({ session: res.createdSessionId })
+            if (!lifecycle.isCurrentAttempt(attemptId)) return
             try {
               const token = await getToken()
               await updateUserProfile(
@@ -494,9 +636,8 @@ export default function Auth() {
             } catch (profileSyncErr) {
               console.warn('Backend profile sync after signup:', profileSyncErr)
             }
-            await refreshProfile()
-            window.dispatchEvent(new CustomEvent('ametheus:profile_updated'))
-            navigate(destination, { replace: true })
+            if (!lifecycle.isCurrentAttempt(attemptId)) return
+            await lifecycle.completeAttempt(attemptId)
             return
           }
         } catch (clerkSignUpErr: any) {
@@ -506,6 +647,7 @@ export default function Auth() {
 
       // 2. Standard flow: user is signed in with Clerk session
       const token = await getToken()
+      if (!lifecycle.isCurrentAttempt(attemptId)) return
       await updateUserProfile(
         {
           username: cleanUsername,
@@ -513,6 +655,7 @@ export default function Auth() {
         },
         token
       )
+      if (!lifecycle.isCurrentAttempt(attemptId)) return
 
       if (user) {
         try {
@@ -539,18 +682,16 @@ export default function Auth() {
         }
       }
 
-      await refreshProfile()
-      window.dispatchEvent(new CustomEvent('ametheus:profile_updated'))
-      navigate(destination, { replace: true })
+      if (!lifecycle.isCurrentAttempt(attemptId)) return
+      await lifecycle.completeAttempt(attemptId)
     } catch (err: any) {
-      const msg =
-        err?.errors?.[0]?.longMessage ||
-        err?.errors?.[0]?.message ||
-        err?.message ||
+      if (!lifecycle.isCurrentAttempt(attemptId)) return
+      const msg = extractClerkErrorMessage(
+        err,
         'Failed to save handle. Please try a different handle.'
+      )
       setError(msg)
-    } finally {
-      setIsLoading(false)
+      lifecycle.failAttempt(attemptId, msg)
     }
   }
 
@@ -593,21 +734,78 @@ export default function Auth() {
   // 1. OAuth SSO Callback Screen
   // =========================================================================
   if (isSsoCallback) {
+    const ssoFailedOrCancelled =
+      lifecycle.status === 'cancelled' ||
+      lifecycle.status === 'failed' ||
+      lifecycle.status === 'timed_out'
+
     return (
-      <div className="relative flex min-h-screen flex-col items-center justify-center bg-[#05060a] text-white overflow-hidden">
+      <div className="relative flex min-h-screen flex-col items-center justify-center bg-[#05060a] text-white overflow-hidden px-6">
         <StarBackground variant="continuation" />
         <CelestialArc variant="subtle" />
-        <div className="relative z-10 flex flex-col items-center gap-4 p-8">
-          <div className="size-9 animate-spin rounded-full border-2 border-[#3ef2ff] border-t-transparent shadow-[0_0_16px_#3ef2ff]" />
-          <p className="font-mono text-xs uppercase tracking-widest text-white/80">
-            Completing Ametheus Authentication...
-          </p>
+        <div className="relative z-10 flex w-full max-w-[420px] flex-col items-center gap-4 p-8 text-center">
+          {ssoFailedOrCancelled ? (
+            <>
+              <div className="size-11 rounded-full border border-live/40 bg-live/15 flex items-center justify-center">
+                <AlertCircle size={22} className="text-live" />
+              </div>
+              <h2 className="font-display text-2xl font-black uppercase tracking-tight text-white">
+                {lifecycle.status === 'cancelled'
+                  ? 'Authentication Cancelled'
+                  : lifecycle.status === 'timed_out'
+                  ? 'Authentication Timed Out'
+                  : 'Authentication Failed'}
+              </h2>
+              <p className="rounded-md border border-live/40 bg-live/15 p-3 font-mono text-xs leading-relaxed text-live w-full">
+                {displayError || 'Authentication could not be completed. Please try again.'}
+              </p>
+              <div className="flex w-full flex-col gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    lifecycle.resetToIdle()
+                    navigate('/sign-in', { replace: true })
+                  }}
+                  className="flex h-11 w-full items-center justify-center gap-2 rounded-md bg-[#3ef2ff] hover:bg-[#5ef5ff] font-display text-sm font-black uppercase tracking-wider text-black transition-all cursor-pointer"
+                >
+                  Return to Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    lifecycle.resetToIdle()
+                    navigate('/sign-up', { replace: true })
+                  }}
+                  className="flex h-10 w-full items-center justify-center rounded-md border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] font-mono text-xs uppercase tracking-wider text-white transition-all cursor-pointer"
+                >
+                  Go to Sign Up
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="size-9 animate-spin rounded-full border-2 border-[#3ef2ff] border-t-transparent shadow-[0_0_16px_#3ef2ff]" />
+              <p className="font-mono text-xs uppercase tracking-widest text-white/80">
+                Completing Ametheus Authentication...
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  lifecycle.cancelAttempt('Authentication was cancelled.')
+                  navigate('/sign-in', { replace: true })
+                }}
+                className="mt-2 font-mono text-[11px] uppercase tracking-wider text-white/50 hover:text-[#3ef2ff] transition-colors cursor-pointer"
+              >
+                Cancel and return to Sign In
+              </button>
+              <AuthenticateWithRedirectCallback
+                signInFallbackRedirectUrl={destination}
+                signUpFallbackRedirectUrl={destination}
+                continueSignUpUrl="/sign-up/continue"
+              />
+            </>
+          )}
         </div>
-        <AuthenticateWithRedirectCallback
-          signInFallbackRedirectUrl={destination}
-          signUpFallbackRedirectUrl={destination}
-          continueSignUpUrl="/sign-up/continue"
-        />
       </div>
     )
   }
@@ -847,10 +1045,10 @@ export default function Auth() {
             </p>
           </div>
 
-          {error && (
+          {displayError && (
             <div className="mb-5 flex items-start gap-2.5 rounded-lg border border-live/40 bg-live/15 p-3 text-xs leading-relaxed text-live backdrop-blur-md animate-fadeIn">
               <AlertCircle className="mt-0.5 size-4 shrink-0 text-live" />
-              <span className="flex-1 font-mono text-[11px]">{error}</span>
+              <span className="flex-1 font-mono text-[11px]">{displayError}</span>
             </div>
           )}
 
@@ -1056,10 +1254,10 @@ export default function Auth() {
             </div>
 
             {/* Error Notification Banner */}
-            {error && (
+            {displayError && (
               <div className="my-4 flex items-start gap-2.5 rounded-md border border-live/40 bg-live/15 p-3 text-xs leading-relaxed text-live backdrop-blur-md animate-fadeIn">
                 <AlertCircle className="mt-0.5 size-4 shrink-0 text-live" />
-                <span className="flex-1 font-mono text-[11px]">{error}</span>
+                <span className="flex-1 font-mono text-[11px]">{displayError}</span>
               </div>
             )}
 

@@ -134,7 +134,14 @@ export default function Support() {
   const [form, setForm] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [sentTicketNumber, setSentTicketNumber] = useState('')
+  const TICKETS_PAGE_SIZE = 10
   const [userTickets, setUserTickets] = useState<SupportTicket[]>([])
+  const [ticketViewArchived, setTicketViewArchived] = useState(false)
+  const [ticketsLoading, setTicketsLoading] = useState(false)
+  const [ticketPage, setTicketPage] = useState(1)
+  const [hasMoreTickets, setHasMoreTickets] = useState(false)
+  const [selectedUserTicket, setSelectedUserTicket] = useState<SupportTicket | null>(null)
+  const ticketReqSeqRef = useRef(0)
 
   // Form fields
   const [name, setName] = useState('')
@@ -152,18 +159,43 @@ export default function Support() {
     }
   }, [profile, form])
 
-  const fetchTickets = () => {
-    if (!isSignedIn) return
-    getSupportTickets()
+  const fetchTickets = (archived = ticketViewArchived, page = ticketPage) => {
+    if (!isSignedIn) {
+      setUserTickets([])
+      setHasMoreTickets(false)
+      return
+    }
+    const reqId = ++ticketReqSeqRef.current
+    const safePage = Math.max(1, page)
+    setTicketsLoading(true)
+    getSupportTickets({
+      isArchived: archived,
+      limit: TICKETS_PAGE_SIZE + 1,
+      skip: (safePage - 1) * TICKETS_PAGE_SIZE,
+    })
       .then((data) => {
-        if (Array.isArray(data)) setUserTickets(data)
+        if (reqId !== ticketReqSeqRef.current) return
+        if (Array.isArray(data)) {
+          setHasMoreTickets(data.length > TICKETS_PAGE_SIZE)
+          setUserTickets(data.slice(0, TICKETS_PAGE_SIZE))
+        } else {
+          setHasMoreTickets(false)
+          setUserTickets([])
+        }
       })
-      .catch(() => {})
+      .catch(() => {
+        if (reqId !== ticketReqSeqRef.current) return
+        setHasMoreTickets(false)
+        setUserTickets([])
+      })
+      .finally(() => {
+        if (reqId === ticketReqSeqRef.current) setTicketsLoading(false)
+      })
   }
 
   useEffect(() => {
-    fetchTickets()
-  }, [isSignedIn])
+    fetchTickets(ticketViewArchived, ticketPage)
+  }, [isSignedIn, ticketViewArchived, ticketPage])
 
   // Hash deep-linking
   useEffect(() => {
@@ -230,7 +262,11 @@ export default function Support() {
       setSentTicketNumber(String(ticketNum).toUpperCase())
       setSubject('')
       setMessage('')
-      fetchTickets()
+      if (ticketViewArchived) {
+        setTicketViewArchived(false)
+      }
+      setTicketPage(1)
+      fetchTickets(false, 1)
     } catch (err: any) {
       alert(err.message || 'Failed to submit ticket.')
     } finally {
@@ -373,31 +409,72 @@ export default function Support() {
             </Cta>
           </Panel>
 
-          <div className="mt-10 flex items-center justify-between border-b border-white/15 pb-4">
+          <div className="mt-10 flex flex-wrap items-center justify-between gap-3 border-b border-white/15 pb-4">
             <h3 className="font-display text-2xl font-black uppercase tracking-wider text-white">
-              My Open Tickets
+              {ticketViewArchived ? 'My Archived Tickets' : 'My Open Tickets'}
             </h3>
-            <span className="font-mono text-xs sm:text-sm font-black text-cyan bg-cyan/15 border border-cyan/40 px-3 py-1 rounded-sm shadow-xs">
-              {userTickets.length} {userTickets.length === 1 ? 'Ticket' : 'Tickets'}
-            </span>
+            <div className="flex items-center gap-2">
+              {isSignedIn && (
+                <div className="flex border border-white/15 bg-surface/60 p-0.5 font-mono text-[11px] uppercase">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTicketViewArchived(false)
+                      setTicketPage(1)
+                    }}
+                    className={`px-2.5 py-1 transition-colors cursor-pointer ${
+                      !ticketViewArchived ? 'bg-cyan text-void font-bold' : 'text-dim hover:text-ink'
+                    }`}
+                  >
+                    Active
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTicketViewArchived(true)
+                      setTicketPage(1)
+                    }}
+                    className={`px-2.5 py-1 transition-colors cursor-pointer ${
+                      ticketViewArchived ? 'bg-cyan text-void font-bold' : 'text-dim hover:text-ink'
+                    }`}
+                  >
+                    Archived
+                  </button>
+                </div>
+              )}
+              <span className="font-mono text-xs sm:text-sm font-black text-cyan bg-cyan/15 border border-cyan/40 px-3 py-1 rounded-sm shadow-xs">
+                {userTickets.length} {userTickets.length === 1 ? 'Ticket' : 'Tickets'}
+              </span>
+            </div>
           </div>
           <ul className="mt-4 space-y-3 font-mono text-xs">
-            {userTickets.length === 0 ? (
+            {ticketsLoading ? (
+              <li className="border border-white/15 bg-surface/50 p-8 text-center rounded-sm text-dim">
+                Loading {ticketViewArchived ? 'archived' : 'active'} tickets...
+              </li>
+            ) : userTickets.length === 0 ? (
               <li className="border border-white/15 bg-surface/50 p-8 text-center rounded-sm">
                 <p className="font-display text-lg md:text-xl font-bold uppercase tracking-wide text-white">
-                  {isSignedIn ? 'No support ticket raised yet' : 'Sign in to view your open support tickets'}
+                  {!isSignedIn
+                    ? 'Sign in to view your support tickets'
+                    : ticketViewArchived
+                    ? 'No archived support tickets'
+                    : 'No open support tickets'}
                 </p>
                 <p className="mt-2 text-xs md:text-sm text-dim">
-                  {isSignedIn
-                    ? 'Need assistance? Use the button above to reach our 24/7 arbiter operations crew.'
-                    : 'Access your ticket history and check arbiter resolutions.'}
+                  {!isSignedIn
+                    ? 'Access your ticket history and check arbiter resolutions.'
+                    : ticketViewArchived
+                    ? 'Archived support cases and completed conversations will appear here.'
+                    : 'Need assistance? Use the button above to reach our 24/7 arbiter operations crew.'}
                 </p>
               </li>
             ) : (
               userTickets.map((t) => (
                 <li
                   key={t.id || (t as any).ticket_id}
-                  className="flex flex-wrap items-center justify-between gap-3 border border-white/10 bg-surface/50 p-4"
+                  onClick={() => setSelectedUserTicket(t)}
+                  className="flex flex-wrap items-center justify-between gap-3 border border-white/10 bg-surface/50 p-4 hover:border-cyan/40 transition-colors cursor-pointer"
                 >
                   <div>
                     <Hud>
@@ -406,10 +483,16 @@ export default function Support() {
                         day: '2-digit',
                         month: 'short',
                       })}
+                      {t.is_archived ? ' · ARCHIVED' : ''}
                     </Hud>
                     <p className="mt-1 font-semibold text-ink font-sans text-sm">
                       {t.subject || t.description?.slice(0, 45) || 'Support Inquiry'}
                     </p>
+                    {t.messages && t.messages.length > 0 && (
+                      <p className="mt-1 text-[11px] text-dim">
+                        {t.messages.length} {t.messages.length === 1 ? 'message' : 'messages'} · Click to inspect thread
+                      </p>
+                    )}
                   </div>
                   <span
                     className={`inline-flex items-center gap-1.5 border px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider font-bold ${
@@ -423,8 +506,101 @@ export default function Support() {
               ))
             )}
           </ul>
+          {isSignedIn && (ticketPage > 1 || hasMoreTickets) && (
+            <div className="mt-4 flex items-center justify-between font-mono text-xs text-dim">
+              <button
+                type="button"
+                disabled={ticketPage <= 1 || ticketsLoading}
+                onClick={() => setTicketPage((p) => Math.max(1, p - 1))}
+                className="border border-white/15 bg-surface px-3 py-1 uppercase text-ink hover:border-cyan disabled:opacity-40 cursor-pointer"
+              >
+                Prev
+              </button>
+              <span>Page {ticketPage}</span>
+              <button
+                type="button"
+                disabled={!hasMoreTickets || ticketsLoading}
+                onClick={() => setTicketPage((p) => p + 1)}
+                className="border border-white/15 bg-surface px-3 py-1 uppercase text-ink hover:border-cyan disabled:opacity-40 cursor-pointer"
+              >
+                Next
+              </button>
+            </div>
+          )}
         </div>
       </Container>
+
+      {/* TICKET CONVERSATION MODAL */}
+      {selectedUserTicket && (
+        <Modal
+          open={Boolean(selectedUserTicket)}
+          onClose={() => setSelectedUserTicket(null)}
+          raw
+          maxWidth="max-w-2xl"
+          className="p-6 md:p-8"
+        >
+          <div className="relative space-y-4 font-mono text-xs">
+            <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+              <div>
+                <Hud className="text-cyan">
+                  [{selectedUserTicket.ticket_id || selectedUserTicket.id}] · {selectedUserTicket.category}
+                  {selectedUserTicket.is_archived ? ' · ARCHIVED' : ''}
+                </Hud>
+                <h3 className="mt-1 font-display text-2xl font-black uppercase text-ink">
+                  {selectedUserTicket.subject || 'Support Ticket Thread'}
+                </h3>
+                <p className="mt-1 text-[11px] text-dim">
+                  Created: {new Date(selectedUserTicket.created_at).toLocaleString()}
+                  {selectedUserTicket.archived_at ? ` · Archived: ${new Date(selectedUserTicket.archived_at).toLocaleString()}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedUserTicket(null)}
+                className="border border-white/15 px-2.5 py-1 text-dim hover:text-ink uppercase cursor-pointer"
+              >
+                ESC ✕
+              </button>
+            </div>
+
+            <div className="border border-white/10 bg-surface/50 p-4 space-y-1.5">
+              <div className="text-[10px] text-dim uppercase">Initial Inquiry</div>
+              <p className="text-ink/90 whitespace-pre-wrap font-sans text-sm">{selectedUserTicket.description}</p>
+            </div>
+
+            <div className="max-h-80 overflow-y-auto space-y-3 pr-1">
+              {(selectedUserTicket.messages || []).map((m, idx) => (
+                <div key={m.id || idx} className="border border-white/10 bg-surface/40 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between text-[10px] text-dim">
+                    <span className={m.sender_role === 'ADMIN' ? 'text-cyan font-bold uppercase' : 'text-ink font-bold'}>
+                      {m.sender_name || (m.sender_role === 'ADMIN' ? 'Ametheus Support' : 'You')}
+                    </span>
+                    <span>{new Date(m.created_at).toLocaleString()}</span>
+                  </div>
+                  <p className="text-ink/90 whitespace-pre-wrap font-sans text-xs">{m.message || m.body_text}</p>
+                  {m.attachments && m.attachments.length > 0 && (
+                    <div className="pt-2 border-t border-white/10 space-y-1">
+                      <span className="text-[10px] text-dim uppercase block">Attachments:</span>
+                      {m.attachments.map((att, attIdx) => (
+                        <a
+                          key={att.id || attIdx}
+                          href={att.url || '#'}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-2 text-[11px] text-cyan hover:underline bg-cyan/10 px-2.5 py-1 border border-cyan/25 mr-2"
+                        >
+                          <span>📎</span>
+                          <span>{att.filename}</span>
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {/* CREATE TICKET MODAL */}
       {form && (
