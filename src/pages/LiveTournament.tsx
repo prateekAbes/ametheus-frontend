@@ -221,7 +221,7 @@ export default function LiveTournament() {
   }, [navigate])
 
   return (
-    <div className="min-h-[calc(100vh-160px)] bg-void pt-28 pb-20">
+    <div className="min-h-[calc(100vh-160px)] bg-void pt-36 pb-20">
       <Container>
         {/* ============================================================ */}
         {/* DETAIL VIEW: Dedicated Tournament View                      */}
@@ -269,8 +269,8 @@ export default function LiveTournament() {
             {/* Page Header Block */}
             <div className="border-b border-white/10 pb-8">
               <div>
-                <h1 className="font-display text-[clamp(2.5rem,5.5vw,4.5rem)] font-black uppercase leading-none text-ink">
-                  Live Tournaments
+                <h1 className="reveal-chars font-display text-[clamp(3.5rem,12vw,12rem)] font-black uppercase leading-[0.8] tracking-tight text-white text-balance break-words">
+                  LIVE TOURNAMENTS
                 </h1>
               </div>
 
