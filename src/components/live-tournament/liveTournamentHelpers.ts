@@ -56,6 +56,44 @@ export function formatCompetitionStructure(rawValue: string | null | undefined):
   return formatBackendLabel(rawValue, STRUCTURE_LABELS)
 }
 
+export interface RegistrationStatusDisplay {
+  label: 'Registration Open' | 'Registration Closed'
+  isOpen: boolean
+}
+
+export function getTournamentRegistrationStatus(
+  rawStatus?: string | null,
+  availableSlots?: number | null
+): RegistrationStatusDisplay | null {
+  if (!rawStatus) return null
+  const upper = String(rawStatus).trim().toUpperCase()
+  if (!upper) return null
+  if (upper === 'OPEN' || upper === 'REGISTRATION_OPEN') {
+    if (availableSlots !== undefined && availableSlots !== null && availableSlots <= 0) {
+      return { label: 'Registration Closed', isOpen: false }
+    }
+    return { label: 'Registration Open', isOpen: true }
+  }
+  if (
+    [
+      'REGISTRATION_CLOSED',
+      'CLOSED',
+      'LIVE',
+      'ONGOING',
+      'IN_PROGRESS',
+      'COMPLETED',
+      'CONCLUDED',
+      'CANCELLED',
+      'COMING_SOON',
+      'UPCOMING',
+      'DRAFT',
+    ].includes(upper)
+  ) {
+    return { label: 'Registration Closed', isOpen: false }
+  }
+  return null
+}
+
 export function mapBackendKnockoutRounds(
   rawRounds: any[] | undefined,
   tournamentStatus: 'LIVE' | 'SCHEDULED' | 'COMPLETED'

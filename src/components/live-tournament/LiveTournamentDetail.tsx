@@ -10,6 +10,7 @@ import { Dot } from '../ui'
 import {
   formatCompetitionStructure,
   formatParticipationMode,
+  getTournamentRegistrationStatus,
   mapBackendKnockoutRounds,
 } from './liveTournamentHelpers'
 
@@ -49,6 +50,12 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
       tournament.participationModeRaw ?? (tournament as any).participation_mode
     )
   }, [tournament])
+
+  const totalTeams = tournament.maxTeamsRaw ?? tournament.maxTeams
+
+  const registrationStatus = useMemo(() => {
+    return getTournamentRegistrationStatus(tournament.status, tournament.availableSlots)
+  }, [tournament.status, tournament.availableSlots])
 
   const competitionStructureLabel = useMemo(() => {
     const raw =
@@ -164,12 +171,42 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
         </div>
       </div>
 
-      {/* Hero Header */}
-      <div className="border border-white/10 bg-surface/50 px-6 py-5 sm:px-8 sm:py-7">
-        <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-black uppercase text-ink tracking-tight break-words">
+      {/* Box-free Detail Hero Header */}
+      <header className="pt-2 pb-4 sm:pt-4 sm:pb-6 space-y-5">
+        <h1 className="font-display text-[clamp(2.75rem,7vw,6.25rem)] font-black uppercase leading-[0.88] tracking-tight text-white text-balance break-words">
           {tournament.title}
         </h1>
-      </div>
+
+        {(totalTeams != null || registrationStatus) && (
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5 font-mono text-xs sm:text-sm tracking-wide">
+            {totalTeams != null && (
+              <span className="text-dim uppercase">
+                <span className="font-bold text-ink">{totalTeams}</span>{' '}
+                {isSolo ? (totalTeams === 1 ? 'Player' : 'Players') : (totalTeams === 1 ? 'Team' : 'Teams')}
+              </span>
+            )}
+
+            {totalTeams != null && registrationStatus && (
+              <span className="text-white/20" aria-hidden="true">·</span>
+            )}
+
+            {registrationStatus && (
+              <span
+                className={`inline-flex items-center gap-2 uppercase font-medium ${
+                  registrationStatus.isOpen ? 'text-ok' : 'text-dim'
+                }`}
+              >
+                <span
+                  className={`size-2 rounded-full ${
+                    registrationStatus.isOpen ? 'bg-ok' : 'bg-dim'
+                  }`}
+                />
+                {registrationStatus.label}
+              </span>
+            )}
+          </div>
+        )}
+      </header>
 
       {/* Live Broadcast Feed (Rendered ONLY if stream URL is configured) */}
       <LiveBroadcast

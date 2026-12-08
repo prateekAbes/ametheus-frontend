@@ -3,8 +3,38 @@ import test from 'node:test'
 import {
   formatCompetitionStructure,
   formatParticipationMode,
+  getTournamentRegistrationStatus,
   mapBackendKnockoutRounds,
 } from './liveTournamentHelpers.ts'
+
+test('getTournamentRegistrationStatus maps backend status and available slots without guessing', () => {
+  assert.deepEqual(getTournamentRegistrationStatus('REGISTRATION_OPEN', 4), {
+    label: 'Registration Open',
+    isOpen: true,
+  })
+  assert.deepEqual(getTournamentRegistrationStatus('OPEN', 1), {
+    label: 'Registration Open',
+    isOpen: true,
+  })
+  assert.deepEqual(getTournamentRegistrationStatus('REGISTRATION_OPEN', 0), {
+    label: 'Registration Closed',
+    isOpen: false,
+  })
+  assert.deepEqual(getTournamentRegistrationStatus('REGISTRATION_CLOSED', 5), {
+    label: 'Registration Closed',
+    isOpen: false,
+  })
+  assert.deepEqual(getTournamentRegistrationStatus('LIVE', 0), {
+    label: 'Registration Closed',
+    isOpen: false,
+  })
+  assert.deepEqual(getTournamentRegistrationStatus('COMPLETED', 0), {
+    label: 'Registration Closed',
+    isOpen: false,
+  })
+  assert.equal(getTournamentRegistrationStatus(null, null), null)
+  assert.equal(getTournamentRegistrationStatus('', 5), null)
+})
 
 test('formatParticipationMode maps backend participation codes and rejects missing/unknown values', () => {
   assert.equal(formatParticipationMode('SOLO'), 'Solo')
