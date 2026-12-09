@@ -2159,16 +2159,27 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                         <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
                           <span className="font-mono text-xs text-cyan font-bold uppercase">{norm.gameName}</span>
                           <span
-                            className={`border px-2 py-0.5 font-mono text-[9px] uppercase ${
+                            className={`inline-flex items-center gap-1.5 font-mono text-[9px] uppercase tracking-[0.14em] ${
                               t.status === 'LIVE'
-                                ? 'border-live bg-live/10 text-live'
+                                ? 'text-live'
                                 : t.status === 'REGISTRATION_OPEN'
-                                ? 'border-cyan bg-cyan/10 text-cyan'
+                                ? 'text-cyan'
                                 : t.status === 'REGISTRATION_CLOSED'
-                                ? 'border-warn bg-warn/10 text-warn'
-                                : 'border-white/20 text-dim'
+                                ? 'text-warn'
+                                : 'text-dim'
                             }`}
                           >
+                            <span
+                              className={`size-1.5 rounded-full ${
+                                t.status === 'LIVE'
+                                  ? 'bg-live'
+                                  : t.status === 'REGISTRATION_OPEN'
+                                  ? 'bg-cyan'
+                                  : t.status === 'REGISTRATION_CLOSED'
+                                  ? 'bg-warn'
+                                  : 'bg-dim'
+                              }`}
+                            />
                             {t.status}
                           </span>
                         </div>

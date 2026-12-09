@@ -155,16 +155,16 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
 
         <div className="flex items-center gap-2">
           {isLive ? (
-            <span className="flex items-center gap-1.5 border border-live/80 bg-live/10 px-2.5 py-1 font-mono text-xs font-bold uppercase text-live">
+            <span className="flex items-center gap-1.5 font-mono text-xs font-bold uppercase text-live">
               <Dot c="bg-live" pulse />
               LIVE
             </span>
           ) : isCompleted ? (
-            <span className="border border-ok/40 bg-ok/10 px-2.5 py-1 font-mono text-xs font-bold uppercase text-ok">
+            <span className="font-mono text-xs font-bold uppercase text-ok">
               COMPLETED
             </span>
           ) : (
-            <span className="border border-white/10 bg-white/5 px-2.5 py-1 font-mono text-xs uppercase text-dim">
+            <span className="font-mono text-xs uppercase text-dim">
               SCHEDULED
             </span>
           )}

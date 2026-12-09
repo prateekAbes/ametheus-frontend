@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { useParams, useSearchParams, useNavigate } from 'react-router'
-import { Container, Hud, Chips } from '../components/ui'
+import { Container, Hud } from '../components/ui'
 import {
   getTournaments,
   getTournamentBySlug,
@@ -112,8 +112,6 @@ export default function LiveTournament() {
 
   // Filters
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL')
-  const [gameFilter, setGameFilter] = useState<string>('All Games')
-  const [searchQuery, setSearchQuery] = useState('')
 
   // 1. Fetch tournament listing
   useEffect(() => {
@@ -176,41 +174,13 @@ export default function LiveTournament() {
   // Filtered tournament listing
   const filteredList = useMemo(() => {
     return tournaments.filter((item) => {
-      // 1. Lifecycle filter
       if (statusFilter !== 'ALL' && item.lifecycleStatus !== statusFilter) {
         return false
       }
 
-      // 2. Game filter
-      if (gameFilter !== 'All Games') {
-        const gameLower = (item.gameName || '').toLowerCase()
-        const targetLower = gameFilter.toLowerCase()
-        if (!gameLower.includes(targetLower)) return false
-      }
-
-      // 3. Search query
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim()
-        const titleMatch = item.title.toLowerCase().includes(q)
-        const gameMatch = (item.gameName || '').toLowerCase().includes(q)
-        if (!titleMatch && !gameMatch) return false
-      }
-
       return true
     })
-  }, [tournaments, statusFilter, gameFilter, searchQuery])
-
-  // Dynamic game filters derived solely from fetched tournaments (no hardcoded game lists)
-  const gameFilters = useMemo(() => {
-    const uniqueGames = Array.from(
-      new Set(
-        tournaments
-          .map((t) => t.gameName?.trim())
-          .filter((name): name is string => Boolean(name))
-      )
-    ).sort((a, b) => a.localeCompare(b))
-    return ['All Games', ...uniqueGames]
-  }, [tournaments])
+  }, [tournaments, statusFilter])
 
   const handleSelectTournament = useCallback((item: LiveTournamentItem) => {
     navigate(`/live-tournaments/${item.slug || item.id}`)
@@ -291,38 +261,7 @@ export default function LiveTournament() {
                     </button>
                   ))}
                 </div>
-
-                {/* Search Bar */}
-                <div className="relative w-full sm:w-72">
-                  <input
-                    type="text"
-                    placeholder="Search tournaments or games..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full border border-white/10 bg-surface px-3 py-2 font-mono text-xs text-ink placeholder:text-dim outline-none focus:border-cyan transition-colors"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-dim hover:text-ink font-mono"
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
               </div>
-
-              {/* Game Chips Filter (rendered only when API tournaments provide games) */}
-              {gameFilters.length > 1 && (
-                <div className="mt-4 overflow-x-auto no-scrollbar">
-                  <Chips
-                    items={gameFilters}
-                    value={gameFilter}
-                    onChange={(val) => setGameFilter(val)}
-                  />
-                </div>
-              )}
             </div>
 
             {/* Tournaments Grid */}
@@ -333,15 +272,11 @@ export default function LiveTournament() {
             ) : filteredList.length === 0 ? (
               <div className="border border-dashed border-white/15 bg-void p-12 text-center space-y-3">
                 <Hud className="text-dim">NO TOURNAMENTS AVAILABLE</Hud>
-                {(statusFilter !== 'ALL' || searchQuery || gameFilter !== 'All Games') && (
+                {statusFilter !== 'ALL' && (
                   <div className="pt-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        setStatusFilter('ALL')
-                        setGameFilter('All Games')
-                        setSearchQuery('')
-                      }}
+                      onClick={() => setStatusFilter('ALL')}
                       className="border border-white/20 bg-surface px-4 py-2 font-mono text-xs uppercase hover:border-cyan hover:text-cyan transition-colors"
                     >
                       Reset Filters

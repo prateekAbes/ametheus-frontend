@@ -107,7 +107,7 @@ function Status({ s }: { s: string }) {
   const normKey = s.toLowerCase()
   const [label, dot] = STATUS_LABEL[normKey] ?? ['Upcoming', 'bg-cyan']
   return (
-    <span className="inline-flex items-center gap-2.5 border-l border-white/20 pl-3 font-mono text-[11px] uppercase tracking-[0.22em] text-ink/85">
+    <span className="inline-flex items-center gap-2.5 font-mono text-[11px] uppercase tracking-[0.22em] text-ink/85">
       <span className="relative flex size-2">
         {normKey === 'live' && <span className={`absolute inset-0 animate-ping rounded-full ${dot} opacity-60`} />}
         <span className={`relative size-2 rounded-full ${dot}`} />
@@ -545,17 +545,17 @@ export default function TournamentDetail() {
             </Link>
             <Status s={tourStatus} />
             {isConfirmedParticipant ? (
-              <span className="inline-flex items-center gap-1.5 border border-ok/40 bg-ok/10 px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.22em] text-ok">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.22em] text-ok">
                 <span className="size-1.5 rounded-full bg-ok animate-pulse" />
                 Confirmed Entry · #{regStatus?.position ?? 1}
               </span>
             ) : isPendingParticipant ? (
-              <span className="inline-flex items-center gap-1.5 border border-warn/40 bg-warn/10 px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.22em] text-warn">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.22em] text-warn">
                 <span className="size-1.5 rounded-full bg-warn" />
                 Seat Reserved · Pending Verification
               </span>
             ) : isRejectedParticipant ? (
-              <span className="inline-flex items-center gap-1.5 border border-live/40 bg-live/10 px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.22em] text-live">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.22em] text-live">
                 <span className="size-1.5 rounded-full bg-live" />
                 Payment Rejected · Re-registration Required
               </span>

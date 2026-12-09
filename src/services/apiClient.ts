@@ -176,6 +176,9 @@ export async function apiClient<T>(
   } else if (cleanEndpoint === '/api/v1') {
     cleanEndpoint = ''
   }
+  const [rawPath, rawQuery] = cleanEndpoint.split('?')
+  const normalizedPath = rawPath.length > 1 ? rawPath.replace(/\/+$/, '') : rawPath
+  cleanEndpoint = rawQuery !== undefined ? `${normalizedPath}?${rawQuery}` : normalizedPath
 
   const url = `${API_BASE_URL}/api/v1${cleanEndpoint}`
 

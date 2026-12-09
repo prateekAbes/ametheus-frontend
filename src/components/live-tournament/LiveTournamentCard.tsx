@@ -60,18 +60,18 @@ export function LiveTournamentCard({ tournament, onSelect }: LiveTournamentCardP
 
           {/* Top Status and Format Badges Overlay */}
           <div className="absolute inset-x-3 top-3 flex items-center justify-between gap-2">
-            {/* Status Pill */}
+            {/* Status Indicator */}
             {isLive ? (
-              <span className="flex items-center gap-1.5 border border-live/80 bg-void/90 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-live backdrop-blur-sm">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-live drop-shadow-[0_1px_4px_rgba(5,6,10,0.9)]">
                 <Dot c="bg-live" pulse />
                 LIVE NOW
               </span>
             ) : isCompleted ? (
-              <span className="border border-white/20 bg-void/90 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-ok backdrop-blur-sm">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-ok drop-shadow-[0_1px_4px_rgba(5,6,10,0.9)]">
                 ✓ COMPLETED
               </span>
             ) : (
-              <span className="border border-white/20 bg-void/90 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-dim backdrop-blur-sm">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-dim drop-shadow-[0_1px_4px_rgba(5,6,10,0.9)]">
                 SCHEDULED
               </span>
             )}

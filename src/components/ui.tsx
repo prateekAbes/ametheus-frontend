@@ -62,7 +62,7 @@ const STATUS: Record<string, [string, string, string]> = {
 export function Badge({ s, label }: { s: string; label?: string }) {
   const m = STATUS[s.toLowerCase()] ?? [s, 'bg-dim', 'text-dim']
   return (
-    <span className={`inline-flex items-center gap-2 whitespace-nowrap border border-current/30 bg-void/80 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.18em] ${m[2]}`}>
+    <span className={`inline-flex items-center gap-2 whitespace-nowrap font-mono text-[10px] uppercase tracking-[0.18em] drop-shadow-[0_1px_4px_rgba(5,6,10,0.9)] ${m[2]}`}>
       <Dot c={m[1]} pulse={s === 'live'} /> {label ?? m[0]}
     </span>
   )

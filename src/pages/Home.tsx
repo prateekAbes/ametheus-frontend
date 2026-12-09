@@ -21,7 +21,7 @@ import {
   type Tournament as DesignTournament,
   type CatalogGame,
 } from '../lib/data'
-import { Hud, Dot, Badge, Cta, SectionHead, Container, TournamentCard, Brackets, Media } from '../components/ui'
+import { Hud, Badge, Cta, SectionHead, Container, TournamentCard, Brackets, Media } from '../components/ui'
 import { AdaptiveGrid, Collapse } from '../components/kit'
 import { gsap, isMobile, reducedMotion } from '../lib/motion'
 import DynamicImage from '../components/DynamicImage'
@@ -78,7 +78,6 @@ export default function Home() {
     )
   }, [tournaments])
 
-  const liveCount = tournaments.filter((t) => (t.status || '').toLowerCase() === 'live').length
   const gameCount = games.length > 0 ? games.length : CATALOG.length
 
   // Lead featured tournament calculation
@@ -104,7 +103,7 @@ export default function Home() {
       />
       <Upcoming tournaments={eligibleUpcoming} loading={loading} />
       <Why />
-      <FinalCta liveCount={liveCount} />
+      <FinalCta />
     </>
   )
 }
@@ -332,7 +331,6 @@ function Featured({
 
           {side.length > 0 && (
             <div className="in-view lg:col-span-5">
-              <Hud className="mb-5 block border-b border-white/10 pb-4">Also on the circuit</Hud>
               {side.map((t, idx) => {
                 const g = gameBy(t.gameId)
                 const sideGameName = t.gameName || g.short
@@ -520,14 +518,13 @@ function Why() {
   )
 }
 
-function FinalCta({ liveCount }: { liveCount: number }) {
+function FinalCta() {
   return (
     <section className="relative overflow-hidden py-32 pb-40 md:py-44">
       <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_50%_100%,#8b5cff40,transparent_60%)]" />
       <div className="grid-floor absolute -inset-x-1/2 bottom-0 h-1/2" />
       <Container className="relative text-center">
-        <Hud className="text-cyan"><Dot pulse /> &nbsp;{liveCount} tournaments active now</Hud>
-        <h2 className="mt-6 text-balance font-display text-[clamp(3.5rem,11vw,11rem)] font-black uppercase leading-[0.82]">
+        <h2 className="text-balance font-display text-[clamp(3.5rem,11vw,11rem)] font-black uppercase leading-[0.82]">
           Find your next<br /><span className="outline-text">battleground</span>
         </h2>
         <div className="mt-12 flex flex-col justify-center gap-3 sm:flex-row">

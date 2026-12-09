@@ -257,9 +257,6 @@ export function Footer() {
               AMETHEUS
             </span>
           </Link>
-          <p className="max-w-sm text-sm text-ink/60 leading-relaxed font-mono">
-            India&apos;s competitive esports platform — verified skill ratings, structured tournaments, and sanctioned circuits built for serious players.
-          </p>
         </div>
 
         {navColumns.map(([h, links]) => (
