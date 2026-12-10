@@ -148,7 +148,9 @@ export function evaluateAuthFallbackTick(
   }
 
   // 1. Primary truth: actual active Clerk session verified
-  if (input.hasActiveClerkSession) {
+  // NOTE: 'username' completion runs while a Clerk session is already active; it must wait
+  // for the profile/username API save to finish and never auto-complete on the 5s tick.
+  if (input.hasActiveClerkSession && input.flowKind !== 'username') {
     return { action: 'complete' }
   }
 

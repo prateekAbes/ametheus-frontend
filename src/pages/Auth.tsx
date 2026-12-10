@@ -78,7 +78,13 @@ function AuthFooter() {
 export default function Auth() {
   const location = useLocation()
   const navigate = useNavigate()
-  const { isSignedIn, profile, refreshProfile } = useAuthContext()
+  const {
+    isSignedIn,
+    profile,
+    isLoading: isAuthLoading,
+    refreshProfile,
+    updateLocalProfile,
+  } = useAuthContext()
   const { getToken } = useAuth()
   const clerk = useClerk()
   const { user } = useUser()
@@ -173,6 +179,9 @@ export default function Auth() {
       postAuthRedirectedRef.current = true
 
       if (flowKind === 'verify') {
+        // Keep postAuthRedirectedRef open once on /sign-up/continue so username completion can still redirect.
+        postAuthRedirectedRef.current = false
+        postAuthSyncPromiseRef.current = null
         navigate('/sign-up/continue', { replace: true })
         return
       }
@@ -260,9 +269,12 @@ export default function Auth() {
       return
     }
 
+    // Never redirect before AuthContext finishes resolving profile; prevents premature mobile redirects to '/'.
+    if (isAuthLoading || !profile) return
+
     const needsUsername =
-      profile?.needs_username === true ||
-      (profile && !profile.has_chosen_username)
+      profile.needs_username === true ||
+      !profile.has_chosen_username
 
     if (needsUsername && !isContinuationRoute) {
       if (!postAuthRedirectedRef.current) {
@@ -277,8 +289,8 @@ export default function Auth() {
     }
   }, [
     isSignedIn,
-    profile?.needs_username,
-    profile?.has_chosen_username,
+    isAuthLoading,
+    profile,
     isContinuationRoute,
     isSignInRoute,
     isSignUpRoute,
@@ -595,6 +607,26 @@ export default function Auth() {
     }
   }
 
+  const acquireLiveToken = useCallback(async (): Promise<string | null> => {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        const tok = await getToken({ skipCache: true })
+        if (tok) return tok
+      } catch {}
+      try {
+        const liveSess = (clerk as any)?.session
+        if (liveSess && typeof liveSess.getToken === 'function') {
+          const fallbackTok = await liveSess.getToken({ skipCache: true })
+          if (fallbackTok) return fallbackTok
+        }
+      } catch {}
+      if (attempt < 5) {
+        await new Promise((resolve) => setTimeout(resolve, 150))
+      }
+    }
+    return null
+  }, [clerk, getToken])
+
   // Contender Username Setup Form Submission
   const handleSaveUsername = async (e: FormEvent) => {
     e.preventDefault()
@@ -612,50 +644,79 @@ export default function Auth() {
     setError('')
     setSuccessMessage('')
     const attemptId = lifecycle.beginAttempt('username')
+    const cleanDisplayName = displayName.trim() || cleanUsername
 
     try {
       // 1. If completing pending Clerk signup
       if (signUp && (signUp.status === 'missing_requirements' || signUp.status === 'abandoned')) {
+        const updatePayload: Record<string, any> = { username: cleanUsername }
+        if (password) updatePayload.password = password
+        let completedClerkSignUp = false
         try {
-          const updatePayload: Record<string, any> = { username: cleanUsername }
-          if (password) updatePayload.password = password
           const res = await signUp.update(updatePayload)
           if (!lifecycle.isCurrentAttempt(attemptId)) return
           if (res.status === 'complete') {
             await setSignUpActive({ session: res.createdSessionId })
-            if (!lifecycle.isCurrentAttempt(attemptId)) return
-            try {
-              const token = await getToken()
-              await updateUserProfile(
-                {
-                  username: cleanUsername,
-                  display_name: displayName.trim() || cleanUsername,
-                },
-                token
-              )
-            } catch (profileSyncErr) {
-              console.warn('Backend profile sync after signup:', profileSyncErr)
-            }
-            if (!lifecycle.isCurrentAttempt(attemptId)) return
-            await lifecycle.completeAttempt(attemptId)
-            return
+            completedClerkSignUp = true
           }
         } catch (clerkSignUpErr: any) {
           console.warn('Clerk signup update note:', clerkSignUpErr)
         }
+        if (!lifecycle.isCurrentAttempt(attemptId)) return
+
+        if (completedClerkSignUp) {
+          const token = await acquireLiveToken()
+          if (!lifecycle.isCurrentAttempt(attemptId)) return
+          if (!token) {
+            throw new Error('Authentication session is still finalizing. Please tap Continue once more.')
+          }
+          const savedProfile = await updateUserProfile(
+            {
+              username: cleanUsername,
+              display_name: cleanDisplayName,
+            },
+            token
+          )
+          if (!lifecycle.isCurrentAttempt(attemptId)) return
+          const mergedProfile = {
+            ...(savedProfile || {}),
+            username: savedProfile?.username || cleanUsername,
+            display_name: savedProfile?.display_name || cleanDisplayName,
+            has_chosen_username: true,
+            needs_username: false,
+          }
+          updateLocalProfile(mergedProfile)
+          postAuthSyncPromiseRef.current = Promise.resolve(mergedProfile as any)
+          postAuthRedirectedRef.current = false
+          await lifecycle.completeAttempt(attemptId)
+          return
+        }
       }
 
       // 2. Standard flow: user is signed in with Clerk session
-      const token = await getToken()
+      const token = await acquireLiveToken()
       if (!lifecycle.isCurrentAttempt(attemptId)) return
-      await updateUserProfile(
+      if (!token) {
+        throw new Error('Authentication session not ready yet. Please tap Continue again.')
+      }
+      const savedProfile = await updateUserProfile(
         {
           username: cleanUsername,
-          display_name: displayName.trim() || cleanUsername,
+          display_name: cleanDisplayName,
         },
         token
       )
       if (!lifecycle.isCurrentAttempt(attemptId)) return
+
+      const mergedProfile = {
+        ...(savedProfile || {}),
+        username: savedProfile?.username || cleanUsername,
+        display_name: savedProfile?.display_name || cleanDisplayName,
+        has_chosen_username: true,
+        needs_username: false,
+      }
+      updateLocalProfile(mergedProfile)
+      postAuthSyncPromiseRef.current = Promise.resolve(mergedProfile as any)
 
       if (user) {
         try {
@@ -683,6 +744,7 @@ export default function Auth() {
       }
 
       if (!lifecycle.isCurrentAttempt(attemptId)) return
+      postAuthRedirectedRef.current = false
       await lifecycle.completeAttempt(attemptId)
     } catch (err: any) {
       if (!lifecycle.isCurrentAttempt(attemptId)) return

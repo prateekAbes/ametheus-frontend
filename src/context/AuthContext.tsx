@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react'
-import { useAuth, useUser } from '@clerk/react'
+import { useAuth, useClerk, useUser } from '@clerk/react'
 import { setAuthTokenGetter, setAuthUserEmailGetter, resolveMediaUrl } from '../services/apiClient'
 import { syncUser, getCurrentUserProfile, UserProfile } from '../services/auth'
 
@@ -68,6 +68,7 @@ export function useAuthContext() {
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const { getToken, isSignedIn: clerkSignedIn, isLoaded: isAuthLoaded } = useAuth()
+  const clerk = useClerk()
   const { user, isLoaded: isUserLoaded } = useUser()
   const [profile, setProfile] = useState<UserProfile | null>(() => {
     if (typeof window !== 'undefined') {
@@ -96,43 +97,43 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const isSyncingRef = React.useRef(false)
   const syncedUserIdRef = React.useRef<string | null>(null)
+  const clerkRef = React.useRef(clerk)
+  const clerkSignedInRef = React.useRef(Boolean(clerkSignedIn))
+  const getTokenRef = React.useRef(getToken)
+  const userEmailRef = React.useRef<string | null>(user?.primaryEmailAddress?.emailAddress || null)
 
-  // Register getters synchronously on every render so child components that make API
-  // calls on mount have immediate access to tokens without waiting for parent useEffect
-  setAuthTokenGetter(async (options?: { skipCache?: boolean }) => {
-    if (!clerkSignedIn) return null
+  clerkRef.current = clerk
+  clerkSignedInRef.current = Boolean(clerkSignedIn)
+  getTokenRef.current = getToken
+  userEmailRef.current = user?.primaryEmailAddress?.emailAddress || null
+
+  const tokenGetterFn = useCallback(async (options?: { skipCache?: boolean }) => {
     try {
-      return await getToken(options)
+      if (clerkSignedInRef.current) {
+        const tok = await getTokenRef.current(options)
+        if (tok) return tok
+      }
+      const liveSession = (clerkRef.current as any)?.session
+      if (liveSession && typeof liveSession.getToken === 'function') {
+        return await liveSession.getToken(options)
+      }
+      return null
     } catch {
       return null
     }
-  })
+  }, [])
 
-  if (user?.primaryEmailAddress?.emailAddress) {
-    setAuthUserEmailGetter(() => user.primaryEmailAddress?.emailAddress || null)
-  } else {
-    setAuthUserEmailGetter(null)
-  }
+  const emailGetterFn = useCallback(() => userEmailRef.current, [])
 
-  // Also maintain useEffect registrations for reactive updates
-  useEffect(() => {
-    setAuthTokenGetter(async (options?: { skipCache?: boolean }) => {
-      if (!clerkSignedIn) return null
-      try {
-        return await getToken(options)
-      } catch {
-        return null
-      }
-    })
-  }, [clerkSignedIn, getToken])
+  // Register stable ref-backed getters synchronously so child mount effects never get null
+  // right after setSignUpActive before React re-renders.
+  setAuthTokenGetter(tokenGetterFn)
+  setAuthUserEmailGetter(emailGetterFn)
 
   useEffect(() => {
-    if (user?.primaryEmailAddress?.emailAddress) {
-      setAuthUserEmailGetter(() => user.primaryEmailAddress?.emailAddress || null)
-    } else {
-      setAuthUserEmailGetter(null)
-    }
-  }, [user?.primaryEmailAddress?.emailAddress])
+    setAuthTokenGetter(tokenGetterFn)
+    setAuthUserEmailGetter(emailGetterFn)
+  }, [tokenGetterFn, emailGetterFn])
 
   const loadProfile = useCallback(
     async (forceSync = false): Promise<UserProfile | null> => {
@@ -379,13 +380,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const updateLocalProfile = useCallback((updates: Partial<UserProfile>) => {
     setProfile((prev) => {
-      if (!prev) return prev
-      const updated: UserProfile = {
-        ...prev,
-        ...updates,
-      }
+      const updated: UserProfile | null = prev
+        ? { ...prev, ...updates }
+        : (updates.id || updates.clerk_user_id ? (updates as UserProfile) : null)
+      if (!updated) return prev
       try {
-        const storageKey = `ametheus_user_profile_${prev.clerk_user_id || prev.id}`
+        const storageKey = `ametheus_user_profile_${updated.clerk_user_id || updated.id}`
         localStorage.setItem(storageKey, JSON.stringify(updated))
       } catch {}
       return updated

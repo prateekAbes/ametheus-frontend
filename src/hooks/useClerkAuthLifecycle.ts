@@ -275,12 +275,11 @@ export function useClerkAuthLifecycle(options: UseClerkAuthLifecycleOptions = {}
       if (statusRef.current !== 'in_progress') return
       const currentId = activeAttemptIdRef.current
 
-      if (emission?.session?.status === 'active' && emission?.user) {
+      const flow = flowKindRef.current
+      if (flow !== 'username' && emission?.session?.status === 'active' && emission?.user) {
         void completeAttempt(currentId)
         return
       }
-
-      const flow = flowKindRef.current
       const clientSignInStatus = emission?.client?.signIn?.status
       const clientSignUpStatus = emission?.client?.signUp?.status
       if (
@@ -298,7 +297,11 @@ export function useClerkAuthLifecycle(options: UseClerkAuthLifecycleOptions = {}
 
   // Also reconcile immediately whenever reactive Clerk auth state flips to active
   useEffect(() => {
-    if (statusRef.current === 'in_progress' && hasActiveClerkSession()) {
+    if (
+      statusRef.current === 'in_progress' &&
+      flowKindRef.current !== 'username' &&
+      hasActiveClerkSession()
+    ) {
       void completeAttempt(activeAttemptIdRef.current)
     }
   }, [completeAttempt, hasActiveClerkSession, isAuthLoaded, isClerkSignedIn, user])

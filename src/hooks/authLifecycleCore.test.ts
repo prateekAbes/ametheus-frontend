@@ -223,3 +223,20 @@ test('5-second fallback checker ticks every 5000ms and stops immediately upon te
   t.mock.timers.tick(15000)
   assert.equal(tickCount, 2)
 })
+
+test('Username setup flow ignores already-active Clerk session on fallback ticks', () => {
+  const decision = evaluateAuthFallbackTick({
+    attemptId: 9,
+    activeAttemptId: 9,
+    status: 'in_progress',
+    flowKind: 'username',
+    startedAt: 1000,
+    now: 6000,
+    isOnline: true,
+    hasActiveClerkSession: true,
+    isVisible: true,
+    wasHiddenDuringAttempt: false,
+    returnedViaNavigation: false,
+  })
+  assert.deepEqual(decision, { action: 'continue' })
+})

@@ -481,9 +481,6 @@ export default function Leaderboard() {
           <h1 className="reveal-chars font-display text-[clamp(3.5rem,12vw,12rem)] font-black uppercase leading-[0.8] tracking-tight text-white text-balance break-words">
             LEADERBOARD
           </h1>
-          <p className="mt-6 max-w-xl text-lg text-dim">
-            Authoritative player standings and competitive rankings across sanctioned tournament circuits.
-          </p>
         </section>
 
         {/* MAIN CONTENT CONTAINER: Aligned with page header at max-w-[1600px] px-5 md:px-10 */}

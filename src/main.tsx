@@ -14,11 +14,18 @@ initAppearance()
 // Gracefully handle Vite lazy-loaded module hash updates after deployments
 window.addEventListener('vite:preloadError', (event) => {
   event.preventDefault()
-  const key = 'ametheus_chunk_reload_ts'
-  const lastReload = sessionStorage.getItem(key)
+  const tsKey = 'ametheus_chunk_reload_ts'
+  const countKey = 'ametheus_chunk_reload_count'
+  const lastReload = sessionStorage.getItem(tsKey)
+  const count = parseInt(sessionStorage.getItem(countKey) || '0', 10)
   const now = Date.now()
-  if (!lastReload || now - parseInt(lastReload, 10) > 10000) {
-    sessionStorage.setItem(key, String(now))
+  // Allow at most 1 automatic reload per 60s window so mobile networks never enter a reload loop
+  if (!lastReload || now - parseInt(lastReload, 10) > 60000) {
+    sessionStorage.setItem(tsKey, String(now))
+    sessionStorage.setItem(countKey, '1')
+    window.location.reload()
+  } else if (count < 1) {
+    sessionStorage.setItem(countKey, String(count + 1))
     window.location.reload()
   }
 })

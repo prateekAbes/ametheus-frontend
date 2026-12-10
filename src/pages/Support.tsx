@@ -3,6 +3,7 @@ import { Badge, Container, Cta, Field, Hud, Panel, SectionHead, EmptyState, Brac
 import EsportsHeroVisual from '../components/EsportsHeroVisual'
 import {
   getSupportTickets,
+  getSupportTicketDetails,
   createSupportTicket,
   formatTicketStatus,
   type SupportTicket,
@@ -473,7 +474,15 @@ export default function Support() {
               userTickets.map((t) => (
                 <li
                   key={t.id || (t as any).ticket_id}
-                  onClick={() => setSelectedUserTicket(t)}
+                  onClick={() => {
+                    setSelectedUserTicket(t)
+                    const tid = t.ticket_id || t.id
+                    if (tid) {
+                      getSupportTicketDetails(tid)
+                        .then((full) => setSelectedUserTicket(full))
+                        .catch(() => {})
+                    }
+                  }}
                   className="flex flex-wrap items-center justify-between gap-3 border border-white/10 bg-surface/50 p-4 hover:border-cyan/40 transition-colors cursor-pointer"
                 >
                   <div>

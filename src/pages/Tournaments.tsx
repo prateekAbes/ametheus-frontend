@@ -218,7 +218,6 @@ export default function Tournaments() {
     <>
       <PageHero
         title="TOURNAMENTS"
-        sub="High-stakes competitive esports events with automated brackets and verified prize pools."
         variant="tournaments"
         accent="#3ef2ff"
       />

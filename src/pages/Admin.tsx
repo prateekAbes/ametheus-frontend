@@ -624,14 +624,21 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
           skip,
           is_archived: showArchived,
           search: searchTerm.trim() || undefined,
+        }).catch((err) => {
+          console.warn('Failed to load support tickets list:', err)
+          return { tickets: [], total: 0 }
         }),
-        getUsersWithSupportTickets(searchTerm.trim() || undefined, showArchived),
+        getUsersWithSupportTickets(searchTerm.trim() || undefined, showArchived).catch((err) => {
+          console.warn('Failed to load grouped support users:', err)
+          return []
+        }),
         getAdminSupportTicketCounts().catch(() => ({ active: 0, archived: 0, total: 0 })),
       ])
       if (reqId !== supportRequestSeqRef.current) return
-      setTickets(tixRes.tickets || [])
-      setSupportTotalTickets(tixRes.total ?? (tixRes.tickets?.length || 0))
-      setSupportUsers(uRes || [])
+      const resolvedTickets = Array.isArray(tixRes) ? tixRes : (tixRes?.tickets || [])
+      setTickets(resolvedTickets)
+      setSupportTotalTickets(Array.isArray(tixRes) ? resolvedTickets.length : (tixRes?.total ?? resolvedTickets.length))
+      setSupportUsers(Array.isArray(uRes) ? uRes : [])
       if (countsRes) setSupportTicketCounts(countsRes)
     } catch (err) {
       console.warn('Failed to load support tickets:', err)
@@ -4282,10 +4289,13 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
         {/* TAB 7: SUPPORT TICKETS */}
         {tab === 'SUPPORT TICKETS' && (() => {
           const filteredTickets = tickets.filter((t) => {
+            const rawArchived: unknown = t.is_archived
+            const normStatus = String(t.status || '').trim().toUpperCase()
             const isTicketArchived = Boolean(
-              t.is_archived === true ||
-              String(t.is_archived).toLowerCase() === 'true' ||
-              t.status === 'ARCHIVED'
+              rawArchived === true ||
+              rawArchived === 1 ||
+              ['true', '1', 'yes'].includes(String(rawArchived).trim().toLowerCase()) ||
+              normStatus === 'ARCHIVED'
             )
             if (supportShowArchived && !isTicketArchived) return false
             if (!supportShowArchived && isTicketArchived) return false
@@ -4356,6 +4366,8 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                 {/* Status Filter */}
                 <button
                   onClick={() => {
+                    supportShowArchivedRef.current = false
+                    supportPageRef.current = 1
                     setSupportShowArchived(false)
                     setSupportPage(1)
                     loadSupportTicketsData(false, supportSearchTerm, 1)
@@ -4370,6 +4382,8 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                 </button>
                 <button
                   onClick={() => {
+                    supportShowArchivedRef.current = true
+                    supportPageRef.current = 1
                     setSupportShowArchived(true)
                     setSupportPage(1)
                     loadSupportTicketsData(true, supportSearchTerm, 1)
@@ -4584,10 +4598,11 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                 </div>
               ) : (
                 <div className="space-y-4">
-                {supportUsers.map((u) => {
-                  const isExpanded = expandedSupportUserId === u._id
+                {supportUsers.map((u, idx) => {
+                  const groupKey = u._id || u.email || u.user_id || `group-${idx}`
+                  const isExpanded = expandedSupportUserId === groupKey
                   return (
-                    <Panel key={u._id} className="p-6 space-y-4 border-l-4 border-l-cyan">
+                    <Panel key={groupKey} className="p-6 space-y-4 border-l-4 border-l-cyan">
                       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                         <div className="space-y-1 font-mono">
                           <div className="flex flex-wrap items-center gap-2">
@@ -4609,7 +4624,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
 
                         <div className="flex items-center gap-2 shrink-0">
                           <button
-                            onClick={() => setExpandedSupportUserId(isExpanded ? null : u._id)}
+                            onClick={() => setExpandedSupportUserId(isExpanded ? null : groupKey)}
                             className="border border-white/20 bg-surface px-3.5 py-1.5 font-mono text-xs uppercase text-ink hover:border-cyan transition-colors"
                           >
                             {isExpanded ? '▲ Collapse Inquiries' : `▼ View Inquiries (${u.tickets?.length || 0})`}
