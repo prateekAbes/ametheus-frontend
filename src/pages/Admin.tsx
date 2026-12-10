@@ -117,6 +117,11 @@ import {
   restoreSupportTicket,
   toggleArchiveSupportTicket,
   getSupportTicketDetails,
+  getSupportWebSocketUrl,
+  openSupportAttachmentOnDemand,
+  formatAttachmentSize,
+  getAttachmentTypeLabel,
+  type SupportAttachment,
   UserSupportGroup,
 } from '../services/support'
 import {
@@ -577,7 +582,17 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
   const [ticketReplyText, setTicketReplyText] = useState('')
   const [ticketNextStatus, setTicketNextStatus] = useState('WAITING_FOR_USER')
   const [isSubmittingTicketReply, setIsSubmittingTicketReply] = useState(false)
+  const [openingAttachmentId, setOpeningAttachmentId] = useState<string | null>(null)
+  const [attachmentPreview, setAttachmentPreview] = useState<{
+    filename: string
+    contentType: string
+    objectUrl: string
+    textPreview?: string
+    revoke: () => void
+  } | null>(null)
   const threadMessagesEndRef = useRef<HTMLDivElement>(null)
+  const threadScrollContainerRef = useRef<HTMLDivElement>(null)
+  const shouldAutoScrollThreadRef = useRef(false)
   const supportShowArchivedRef = useRef(supportShowArchived)
   const supportSearchTermRef = useRef(supportSearchTerm)
   const supportPageRef = useRef(supportPage)
@@ -587,7 +602,43 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
   supportSearchTermRef.current = supportSearchTerm
   supportPageRef.current = supportPage
 
+  const closeAttachmentPreview = useCallback(() => {
+    setAttachmentPreview((prev) => {
+      if (prev) prev.revoke()
+      return null
+    })
+  }, [])
+
+  const handleOpenSupportAttachment = async (att: SupportAttachment) => {
+    if (!att || openingAttachmentId === att.id) return
+    setOpeningAttachmentId(att.id || att.filename)
+    try {
+      const opened = await openSupportAttachmentOnDemand(att)
+      setAttachmentPreview((prev) => {
+        if (prev) prev.revoke()
+        return {
+          filename: att.filename || 'attachment',
+          contentType: opened.contentType,
+          objectUrl: opened.objectUrl,
+          textPreview: opened.textPreview,
+          revoke: opened.revoke,
+        }
+      })
+    } catch (err: any) {
+      alert(err?.message || 'Failed to load attachment')
+    } finally {
+      setOpeningAttachmentId(null)
+    }
+  }
+
+  const closeTicketThreadModal = useCallback(() => {
+    closeAttachmentPreview()
+    setActiveTicketThread(null)
+  }, [closeAttachmentPreview])
+
   const openTicketThreadModal = async (ticket: any) => {
+    closeAttachmentPreview()
+    shouldAutoScrollThreadRef.current = true
     setActiveTicketThread(ticket)
     setTicketReplyText('')
     setTicketNextStatus('WAITING_FOR_USER')
@@ -655,41 +706,100 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
     }
   }, [tab])
 
-  // Live auto-polling for active support ticket thread every 5 seconds
+  // Real-time WebSocket + silent background sync for open support ticket thread (preserves draft & scroll position)
   useEffect(() => {
     if (!activeTicketThread) return
     const threadTid = activeTicketThread.ticket_id || activeTicketThread.id
     if (!threadTid) return
 
-    const timer = setInterval(async () => {
+    let cancelled = false
+    let syncInFlight = false
+    let ws: WebSocket | null = null
+
+    const syncActiveThread = async () => {
+      if (cancelled || syncInFlight) return
+      syncInFlight = true
       try {
         const fresh = await getSupportTicketDetails(threadTid)
-        if (fresh) {
-          setActiveTicketThread((prev: any) => {
-            if (!prev) return null
-            const prevCount = prev.messages?.length || 0
-            const freshCount = fresh.messages?.length || 0
-            if (
-              prevCount !== freshCount ||
-              prev.status !== fresh.status ||
-              prev.has_new_reply !== fresh.has_new_reply
-            ) {
-              return { ...prev, ...fresh }
-            }
-            return prev
-          })
-        }
-      } catch {
-        // Polling failure silent fallback
-      }
-    }, 5000)
+        if (cancelled || !fresh) return
+        const scroller = threadScrollContainerRef.current
+        const isNearBottom = scroller
+          ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90
+          : false
 
-    return () => clearInterval(timer)
+        setActiveTicketThread((prev: any) => {
+          if (!prev) return null
+          const prevTid = prev.ticket_id || prev.id
+          if (prevTid !== threadTid) return prev
+          const prevMsgs = prev.messages || []
+          const freshMsgs = fresh.messages || []
+          const prevLastId = prevMsgs.length ? prevMsgs[prevMsgs.length - 1]?.id : null
+          const freshLastId = freshMsgs.length ? freshMsgs[freshMsgs.length - 1]?.id : null
+          const hasMessageChanges = prevMsgs.length !== freshMsgs.length || prevLastId !== freshLastId
+
+          if (
+            !hasMessageChanges &&
+            prev.status === fresh.status &&
+            prev.has_new_reply === fresh.has_new_reply &&
+            prev.updated_at === fresh.updated_at
+          ) {
+            return prev
+          }
+          if (hasMessageChanges && isNearBottom) {
+            shouldAutoScrollThreadRef.current = true
+          }
+          return { ...prev, ...fresh }
+        })
+
+        setTickets((prevList) =>
+          prevList.map((row) =>
+            (row.ticket_id || row.id) === threadTid
+              ? { ...row, status: fresh.status, has_new_reply: fresh.has_new_reply, last_message_at: fresh.last_message_at }
+              : row
+          )
+        )
+      } catch {
+        // Silent background sync fallback
+      } finally {
+        syncInFlight = false
+      }
+    }
+
+    try {
+      ws = new WebSocket(getSupportWebSocketUrl())
+      ws.onmessage = (evt) => {
+        try {
+          const data = JSON.parse(evt.data)
+          if (data?.type === 'SUPPORT_TICKET_UPDATED' && data?.ticket_id === threadTid) {
+            void syncActiveThread()
+          }
+        } catch {
+          // Ignore non-JSON frames
+        }
+      }
+    } catch {
+      // Fall back to silent interval polling when WebSocket is unavailable
+    }
+
+    const pollTimer = setInterval(() => {
+      void syncActiveThread()
+    }, 3000)
+
+    return () => {
+      cancelled = true
+      clearInterval(pollTimer)
+      if (ws) {
+        try {
+          ws.close()
+        } catch {}
+      }
+    }
   }, [activeTicketThread?.id, activeTicketThread?.ticket_id])
 
-  // Auto-scroll when messages update in active ticket thread
+  // Auto-scroll only on explicit open/send or when already near the bottom of the thread
   useEffect(() => {
-    if (activeTicketThread?.messages?.length) {
+    if (shouldAutoScrollThreadRef.current && activeTicketThread?.messages?.length) {
+      shouldAutoScrollThreadRef.current = false
       threadMessagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
     }
   }, [activeTicketThread?.messages?.length])
@@ -7830,96 +7940,42 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
           <div role="dialog" aria-modal className="fixed inset-0 z-[100] flex items-center justify-center bg-void/85 p-3 sm:p-6 backdrop-blur-md overflow-hidden select-none">
             <div className="relative w-full max-w-2xl border border-white/20 bg-graphite max-h-[min(90vh,calc(100svh-2rem))] flex flex-col shadow-2xl overflow-hidden font-mono select-text">
               {/* Header */}
-              <div className="flex items-center justify-between border-b border-white/10 p-5 shrink-0 bg-surface/50">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-cyan font-bold text-sm">[{activeTicketThread.ticket_id || activeTicketThread.id}]</span>
-                    <span className="border border-white/20 px-2 py-0.5 text-[10px] text-dim uppercase">
-                      {activeTicketThread.category}
-                    </span>
-                    <span className={`px-2 py-0.5 border text-[10px] font-bold uppercase ${formatTicketStatus(activeTicketThread.status).badgeClass}`}>
-                      {formatTicketStatus(activeTicketThread.status).label}
-                    </span>
-                    <span className="flex items-center gap-1 border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[9px] text-emerald-400 font-bold uppercase tracking-wider rounded-sm">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                      <span>Live Sync</span>
-                    </span>
+              <div className="flex items-start justify-between gap-4 border-b border-white/10 p-5 shrink-0 bg-surface/50">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-2.5 flex-1 min-w-0">
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-dim">Ticket ID</div>
+                    <div className="text-sm font-bold text-cyan">{activeTicketThread.ticket_id || activeTicketThread.id}</div>
                   </div>
-                  <div className="text-xs text-ink font-bold mt-1">
-                    {activeTicketThread.name || 'Contender'} · <span className="text-dim">{activeTicketThread.email}</span>
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-dim">Category</div>
+                    <div className="text-xs font-semibold text-ink uppercase">{activeTicketThread.category || 'OTHER'}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-dim">Username</div>
+                    <div className="text-xs font-semibold text-ink truncate">
+                      {activeTicketThread.user_handle || activeTicketThread.username || activeTicketThread.name || '—'}
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2 lg:col-span-2 min-w-0">
+                    <div className="text-[10px] uppercase tracking-wider text-dim">Email</div>
+                    <div className="text-xs text-ink truncate">{activeTicketThread.email || '—'}</div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase tracking-wider text-dim">User ID</div>
+                    <div className="text-xs text-dim truncate">{activeTicketThread.user_id || 'Guest'}</div>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <select
-                    value={formatTicketStatus(activeTicketThread.status).value}
-                    onChange={async (e) => {
-                      const newSt = e.target.value
-                      await handleUpdateTicketStatus(activeTicketThread.id || activeTicketThread.ticket_id, newSt)
-                    }}
-                    className={`border p-1 text-[11px] font-bold outline-none uppercase bg-graphite cursor-pointer ${
-                      formatTicketStatus(activeTicketThread.status).badgeClass
-                    }`}
-                  >
-                    {SUPPORT_TICKET_STATUS_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value} className="bg-graphite text-ink">
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-
-                  <button
-                    onClick={async () => {
-                      const tid = activeTicketThread.id || activeTicketThread.ticket_id
-                      const isCurrentlyArchived = Boolean(
-                        activeTicketThread.is_archived === true ||
-                        String(activeTicketThread.is_archived).toLowerCase() === 'true' ||
-                        activeTicketThread.status === 'ARCHIVED'
-                      )
-                      try {
-                        if (isCurrentlyArchived) {
-                          await restoreSupportTicket(tid)
-                          showToast(`Ticket ${tid} restored to active queue.`)
-                        } else {
-                          await archiveSupportTicket(tid)
-                          showToast(`Ticket ${tid} archived.`)
-                        }
-                        setActiveTicketThread((prev: any) => prev ? { ...prev, is_archived: !isCurrentlyArchived } : null)
-                        await loadSupportTicketsData(supportShowArchived, supportSearchTerm, supportPage)
-                      } catch (err: any) {
-                        alert(err.message || 'Archive operation failed')
-                      }
-                    }}
-                    className={`border px-2.5 py-1 text-[11px] font-bold uppercase transition-colors ${
-                      Boolean(
-                        activeTicketThread.is_archived === true ||
-                        String(activeTicketThread.is_archived).toLowerCase() === 'true' ||
-                        activeTicketThread.status === 'ARCHIVED'
-                      )
-                        ? 'border-ok/40 bg-ok/10 text-ok hover:bg-ok/20'
-                        : 'border-white/15 bg-surface text-dim hover:text-ink hover:border-white/30'
-                    }`}
-                  >
-                    {Boolean(
-                      activeTicketThread.is_archived === true ||
-                      String(activeTicketThread.is_archived).toLowerCase() === 'true' ||
-                      activeTicketThread.status === 'ARCHIVED'
-                    )
-                      ? 'Restore Ticket'
-                      : 'Archive Ticket'}
-                  </button>
-
-                  <button
-                    onClick={() => setActiveTicketThread(null)}
-                    className="text-dim hover:text-ink text-xs uppercase border border-white/15 px-2.5 py-1 cursor-pointer"
-                  >
-                    ✕ Close
-                  </button>
-                </div>
+                <button
+                  onClick={closeTicketThreadModal}
+                  className="shrink-0 text-dim hover:text-ink text-xs uppercase border border-white/15 px-2.5 py-1 cursor-pointer"
+                >
+                  ✕ Close
+                </button>
               </div>
 
               {/* Conversation Body */}
-              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              <div ref={threadScrollContainerRef} className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
                 {/* Initial Issue Card */}
                 <div className="border border-white/10 bg-surface/30 p-4 rounded space-y-2">
                   <div className="flex justify-between text-[10px] text-dim">
@@ -7976,21 +8032,31 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                             <div className="max-w-[85%] sm:max-w-[75%] p-3.5 rounded-lg text-xs whitespace-pre-wrap bg-cyan/10 border border-cyan/35 text-ink shadow-sm">
                               <p className="whitespace-pre-wrap">{m.message || m.body_text}</p>
                               {m.attachments && m.attachments.length > 0 && (
-                                <div className="mt-2.5 pt-2 border-t border-cyan/20 space-y-1">
-                                  <span className="text-[10px] text-cyan/70 font-bold uppercase tracking-wider block">Attachments:</span>
-                                  {m.attachments.map((att: any, attIdx: number) => (
-                                    <a
-                                      key={att.id || attIdx}
-                                      href={att.url || '#'}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="flex items-center gap-2 text-[11px] text-cyan hover:underline bg-cyan/15 px-2.5 py-1 rounded border border-cyan/25"
-                                    >
-                                      <span>📎</span>
-                                      <span className="truncate">{att.filename}</span>
-                                      {att.size > 0 && <span className="text-dim text-[10px]">({Math.round(att.size / 1024)} KB)</span>}
-                                    </a>
-                                  ))}
+                                <div className="mt-2.5 pt-2 border-t border-cyan/20 space-y-1.5">
+                                  <span className="text-[10px] text-cyan/70 font-bold uppercase tracking-wider block">Attachments</span>
+                                  {m.attachments.map((att: any, attIdx: number) => {
+                                    const attKey = att.id || att.filename || String(attIdx)
+                                    const isOpening = openingAttachmentId === attKey
+                                    return (
+                                      <button
+                                        key={attKey}
+                                        type="button"
+                                        disabled={isOpening}
+                                        onClick={() => handleOpenSupportAttachment(att)}
+                                        className="w-full flex items-center justify-between gap-3 text-left text-[11px] bg-cyan/10 hover:bg-cyan/20 px-2.5 py-1.5 rounded border border-cyan/25 transition-colors cursor-pointer disabled:opacity-50"
+                                      >
+                                        <span className="flex items-center gap-2 min-w-0">
+                                          <span className="truncate font-semibold text-ink">{att.filename}</span>
+                                          <span className="shrink-0 text-[10px] text-dim">
+                                            {getAttachmentTypeLabel(att.content_type, att.filename)} · {formatAttachmentSize(att.size)}
+                                          </span>
+                                        </span>
+                                        <span className="shrink-0 text-[10px] font-bold uppercase text-cyan">
+                                          {isOpening ? 'Loading...' : 'Open Attachment'}
+                                        </span>
+                                      </button>
+                                    )
+                                  })}
                                 </div>
                               )}
                             </div>
@@ -8020,21 +8086,31 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                           <div className="max-w-[85%] sm:max-w-[75%] p-3.5 rounded-lg text-xs whitespace-pre-wrap bg-surface border border-white/15 text-ink shadow-sm">
                             <p className="whitespace-pre-wrap">{m.message || m.body_text}</p>
                             {m.attachments && m.attachments.length > 0 && (
-                              <div className="mt-2.5 pt-2 border-t border-white/10 space-y-1">
-                                <span className="text-[10px] text-dim font-bold uppercase tracking-wider block">Attachments:</span>
-                                {m.attachments.map((att: any, attIdx: number) => (
-                                  <a
-                                    key={att.id || attIdx}
-                                    href={att.url || '#'}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="flex items-center gap-2 text-[11px] text-ink hover:text-cyan bg-white/5 hover:bg-white/10 px-2.5 py-1 rounded border border-white/10 transition-colors"
-                                  >
-                                    <span>📎</span>
-                                    <span className="truncate">{att.filename}</span>
-                                    {att.size > 0 && <span className="text-dim text-[10px]">({Math.round(att.size / 1024)} KB)</span>}
-                                  </a>
-                                ))}
+                              <div className="mt-2.5 pt-2 border-t border-white/10 space-y-1.5">
+                                <span className="text-[10px] text-dim font-bold uppercase tracking-wider block">Attachments</span>
+                                {m.attachments.map((att: any, attIdx: number) => {
+                                  const attKey = att.id || att.filename || String(attIdx)
+                                  const isOpening = openingAttachmentId === attKey
+                                  return (
+                                    <button
+                                      key={attKey}
+                                      type="button"
+                                      disabled={isOpening}
+                                      onClick={() => handleOpenSupportAttachment(att)}
+                                      className="w-full flex items-center justify-between gap-3 text-left text-[11px] text-ink bg-white/5 hover:bg-white/10 px-2.5 py-1.5 rounded border border-white/15 transition-colors cursor-pointer disabled:opacity-50"
+                                    >
+                                      <span className="flex items-center gap-2 min-w-0">
+                                        <span className="truncate font-semibold">{att.filename}</span>
+                                        <span className="shrink-0 text-[10px] text-dim">
+                                          {getAttachmentTypeLabel(att.content_type, att.filename)} · {formatAttachmentSize(att.size)}
+                                        </span>
+                                      </span>
+                                      <span className="shrink-0 text-[10px] font-bold uppercase text-cyan">
+                                        {isOpening ? 'Loading...' : 'Open Attachment'}
+                                      </span>
+                                    </button>
+                                  )
+                                })}
                               </div>
                             )}
                           </div>
@@ -8048,19 +8124,80 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
 
               {/* Reply Composer Footer */}
               <div className="border-t border-white/10 p-4 shrink-0 bg-surface/80 space-y-3">
-                <div className="flex items-center justify-between gap-3 text-xs">
-                  <span className="text-dim text-[11px]">Next Status upon Reply:</span>
-                  <select
-                    value={formatTicketStatus(ticketNextStatus).value}
-                    onChange={(e) => setTicketNextStatus(e.target.value)}
-                    className="border border-white/15 bg-surface p-1 text-[11px] text-ink outline-none uppercase cursor-pointer"
-                  >
-                    {SUPPORT_TICKET_STATUS_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label} {opt.value === 'WAITING_FOR_USER' ? '(Default)' : ''}
-                      </option>
-                    ))}
-                  </select>
+                <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="text-dim text-[11px]">Next Status upon Reply:</span>
+                    <select
+                      value={formatTicketStatus(ticketNextStatus).value}
+                      onChange={(e) => setTicketNextStatus(e.target.value)}
+                      className="border border-white/15 bg-surface p-1 text-[11px] text-ink outline-none uppercase cursor-pointer"
+                    >
+                      {SUPPORT_TICKET_STATUS_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label} {opt.value === 'WAITING_FOR_USER' ? '(Default)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={formatTicketStatus(activeTicketThread.status).value}
+                      onChange={async (e) => {
+                        const newSt = e.target.value
+                        await handleUpdateTicketStatus(activeTicketThread.id || activeTicketThread.ticket_id, newSt)
+                      }}
+                      className="border border-white/15 bg-surface p-1 text-[11px] text-ink outline-none uppercase cursor-pointer"
+                      title="Update current ticket status"
+                    >
+                      {SUPPORT_TICKET_STATUS_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value} className="bg-graphite text-ink">
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      onClick={async () => {
+                        const tid = activeTicketThread.id || activeTicketThread.ticket_id
+                        const isCurrentlyArchived = Boolean(
+                          activeTicketThread.is_archived === true ||
+                          String(activeTicketThread.is_archived).toLowerCase() === 'true' ||
+                          activeTicketThread.status === 'ARCHIVED'
+                        )
+                        try {
+                          if (isCurrentlyArchived) {
+                            await restoreSupportTicket(tid)
+                            showToast(`Ticket ${tid} restored to active queue.`)
+                          } else {
+                            await archiveSupportTicket(tid)
+                            showToast(`Ticket ${tid} archived.`)
+                          }
+                          setActiveTicketThread((prev: any) => prev ? { ...prev, is_archived: !isCurrentlyArchived } : null)
+                          await loadSupportTicketsData(supportShowArchived, supportSearchTerm, supportPage)
+                        } catch (err: any) {
+                          alert(err.message || 'Archive operation failed')
+                        }
+                      }}
+                      className={`border px-2.5 py-1 text-[11px] font-bold uppercase transition-colors cursor-pointer ${
+                        Boolean(
+                          activeTicketThread.is_archived === true ||
+                          String(activeTicketThread.is_archived).toLowerCase() === 'true' ||
+                          activeTicketThread.status === 'ARCHIVED'
+                        )
+                          ? 'border-ok/40 bg-ok/10 text-ok hover:bg-ok/20'
+                          : 'border-white/15 bg-surface text-dim hover:text-ink hover:border-white/30'
+                      }`}
+                    >
+                      {Boolean(
+                        activeTicketThread.is_archived === true ||
+                        String(activeTicketThread.is_archived).toLowerCase() === 'true' ||
+                        activeTicketThread.status === 'ARCHIVED'
+                      )
+                        ? 'Restore Ticket'
+                        : 'Archive Ticket'}
+                    </button>
+                  </div>
                 </div>
 
                 <textarea
@@ -8096,6 +8233,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                           ticketReplyText.trim(),
                           ticketNextStatus
                         )
+                        shouldAutoScrollThreadRef.current = true
                         setActiveTicketThread(updated)
                         setTicketReplyText('')
                         showToast('Reply dispatched to contender!')
@@ -8111,6 +8249,78 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                     {isSubmittingTicketReply ? 'Dispatching...' : 'Dispatch Reply & Email'}
                   </button>
                 </div>
+              </div>
+            </div>
+          </div>
+        </Portal>
+      )}
+
+      {/* ON-DEMAND SUPPORT ATTACHMENT PREVIEW MODAL */}
+      {attachmentPreview && (
+        <Portal lockScroll>
+          <div role="dialog" aria-modal className="fixed inset-0 z-[120] flex items-center justify-center bg-void/90 p-4 backdrop-blur-md">
+            <div className="w-full max-w-3xl border border-white/20 bg-graphite shadow-2xl flex flex-col max-h-[90vh] overflow-hidden font-mono">
+              <div className="flex items-center justify-between gap-4 border-b border-white/10 p-4 bg-surface/60">
+                <div className="min-w-0">
+                  <div className="text-[10px] uppercase tracking-wider text-dim">Attachment Preview</div>
+                  <div className="text-sm font-bold text-ink truncate">{attachmentPreview.filename}</div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href={attachmentPreview.objectUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="border border-cyan/40 bg-cyan/10 px-3 py-1 text-[11px] uppercase text-cyan hover:bg-cyan/20"
+                  >
+                    Open Tab
+                  </a>
+                  <a
+                    href={attachmentPreview.objectUrl}
+                    download={attachmentPreview.filename}
+                    className="border border-white/15 px-3 py-1 text-[11px] uppercase text-ink hover:border-cyan"
+                  >
+                    Download
+                  </a>
+                  <button
+                    type="button"
+                    onClick={closeAttachmentPreview}
+                    className="border border-white/15 px-2.5 py-1 text-xs uppercase text-dim hover:text-ink cursor-pointer"
+                  >
+                    ✕ Close
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-4 overflow-auto flex-1 bg-void/60 flex items-center justify-center min-h-[240px]">
+                {attachmentPreview.contentType.startsWith('image/') ? (
+                  <img
+                    src={attachmentPreview.objectUrl}
+                    alt={attachmentPreview.filename}
+                    className="max-h-[70vh] max-w-full object-contain border border-white/10"
+                  />
+                ) : attachmentPreview.contentType === 'application/pdf' ? (
+                  <iframe
+                    src={attachmentPreview.objectUrl}
+                    title={attachmentPreview.filename}
+                    className="w-full h-[70vh] border border-white/10 bg-white"
+                  />
+                ) : attachmentPreview.textPreview !== undefined ? (
+                  <pre className="w-full max-h-[70vh] overflow-auto border border-white/10 bg-surface p-4 text-xs text-ink/90 whitespace-pre-wrap break-words font-mono">
+                    {attachmentPreview.textPreview}
+                  </pre>
+                ) : (
+                  <div className="text-center space-y-3 py-8">
+                    <div className="text-sm text-ink">{attachmentPreview.filename}</div>
+                    <div className="text-xs text-dim">Preview is not available inline for {attachmentPreview.contentType}.</div>
+                    <a
+                      href={attachmentPreview.objectUrl}
+                      download={attachmentPreview.filename}
+                      className="inline-block border border-cyan bg-cyan px-4 py-2 text-xs font-bold uppercase text-void"
+                    >
+                      Download File
+                    </a>
+                  </div>
+                )}
               </div>
             </div>
           </div>

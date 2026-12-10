@@ -1,4 +1,4 @@
-import { apiClient } from './apiClient'
+import { API_BASE_URL, apiClient, fetchAuthorizedBlob } from './apiClient'
 
 export interface SupportAttachment {
   id: string
@@ -93,6 +93,85 @@ export async function getSupportTicketDetails(ticketId: string): Promise<Support
   return apiClient<SupportTicket>(`/support/tickets/${ticketId}`, { cache: 'no-store' })
 }
 
+export async function getMySupportTicketDetails(ticketId: string): Promise<SupportTicket> {
+  return apiClient<SupportTicket>(`/support/my-tickets/${ticketId}`, { cache: 'no-store' })
+}
+
+export async function uploadSupportAttachment(file: File): Promise<SupportAttachment> {
+  const form = new FormData()
+  form.append('file', file)
+  return apiClient<SupportAttachment>('/support/attachments', {
+    method: 'POST',
+    body: form,
+  })
+}
+
+export function getSupportWebSocketUrl(): string {
+  const wsBase = API_BASE_URL.replace(/^http(s?):/, 'ws$1:')
+  return `${wsBase}/api/v1/ws/ticker`
+}
+
+export async function openSupportAttachmentOnDemand(att: SupportAttachment): Promise<{
+  objectUrl: string
+  contentType: string
+  textPreview?: string
+  revoke: () => void
+}> {
+  const target = att.url || (att.id ? `/api/v1/support/attachments/${att.id}` : '')
+  if (!target) {
+    throw new Error('Attachment URL is unavailable.')
+  }
+  // External non-API URLs (e.g. inbound provider links) open directly without attaching backend credentials
+  const isExternalUrl =
+    (target.startsWith('http://') || target.startsWith('https://')) &&
+    !target.startsWith(API_BASE_URL)
+  if (isExternalUrl) {
+    return {
+      objectUrl: target,
+      contentType: att.content_type || 'application/octet-stream',
+      revoke: () => {},
+    }
+  }
+  const { blob, contentType } = await fetchAuthorizedBlob(target)
+  const effectiveType = contentType || att.content_type || 'application/octet-stream'
+  const objectUrl = URL.createObjectURL(blob)
+  let textPreview: string | undefined
+  if (
+    effectiveType.startsWith('text/') ||
+    effectiveType === 'application/json' ||
+    /\.(txt|log|csv|json|md)$/i.test(att.filename || '')
+  ) {
+    try {
+      const fullText = await blob.text()
+      textPreview = fullText.length > 50000 ? `${fullText.slice(0, 50000)}\n\n... [truncated for preview]` : fullText
+    } catch {}
+  }
+  return {
+    objectUrl,
+    contentType: effectiveType,
+    textPreview,
+    revoke: () => URL.revokeObjectURL(objectUrl),
+  }
+}
+
+export function formatAttachmentSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return 'File'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+export function getAttachmentTypeLabel(contentType?: string, filename?: string): string {
+  const fn = (filename || '').toLowerCase()
+  const extMatch = fn.match(/\.([a-z0-9]{1,6})$/)
+  if (extMatch) return extMatch[1].toUpperCase()
+  const ct = (contentType || '').toLowerCase()
+  if (ct.includes('/')) {
+    return ct.split('/')[1].split('+')[0].toUpperCase()
+  }
+  return 'FILE'
+}
+
 export async function getSupportTickets(options?: {
   isArchived?: boolean
   limit?: number
@@ -121,6 +200,7 @@ export async function createSupportTicket(payload: {
   description?: string
   message?: string
   priority?: string
+  attachments?: SupportAttachment[]
 }): Promise<any> {
   const desc = payload.description || payload.message || payload.subject || 'Support Request'
   const body: any = {
@@ -130,6 +210,7 @@ export async function createSupportTicket(payload: {
     description: desc,
     message: payload.message || desc,
     subject: payload.subject || desc.slice(0, 50),
+    attachments: payload.attachments || [],
   }
   return apiClient('/support/tickets', {
     method: 'POST',
@@ -140,11 +221,23 @@ export async function createSupportTicket(payload: {
 export async function replyToSupportTicket(
   ticketId: string,
   message: string,
-  status?: string
+  status?: string,
+  attachments?: SupportAttachment[]
 ): Promise<SupportTicket> {
   return apiClient<SupportTicket>(`/support/tickets/${ticketId}/reply`, {
     method: 'POST',
-    body: JSON.stringify({ message, status }),
+    body: JSON.stringify({ message, status, attachments: attachments || [] }),
+  })
+}
+
+export async function replyAsUserToSupportTicket(
+  ticketId: string,
+  message: string,
+  attachments?: SupportAttachment[]
+): Promise<SupportTicket> {
+  return apiClient<SupportTicket>(`/support/my-tickets/${ticketId}/reply`, {
+    method: 'POST',
+    body: JSON.stringify({ message, attachments: attachments || [] }),
   })
 }
 

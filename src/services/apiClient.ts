@@ -123,6 +123,33 @@ export class ApiError extends Error {
 let authTokenGetter: ((options?: { skipCache?: boolean }) => Promise<string | null>) | null = null
 let authUserEmailGetter: (() => string | null) | null = null
 
+/**
+ * Fetches binary content on-demand using the active Clerk auth token and returns a Blob.
+ */
+export async function fetchAuthorizedBlob(urlOrEndpoint: string): Promise<{ blob: Blob; contentType: string }> {
+  const targetUrl = resolveMediaUrl(urlOrEndpoint)
+  const headers: Record<string, string> = {}
+  if (authTokenGetter) {
+    try {
+      const token = await authTokenGetter()
+      if (token) headers['Authorization'] = `Bearer ${token}`
+    } catch {}
+  }
+  if (authUserEmailGetter) {
+    try {
+      const email = authUserEmailGetter()
+      if (email && email.trim()) headers['X-User-Email'] = email.trim()
+    } catch {}
+  }
+  const resp = await fetch(targetUrl, { headers })
+  if (!resp.ok) {
+    throw new ApiError(resp.status, { message: `Failed to open attachment (${resp.status})` })
+  }
+  const blob = await resp.blob()
+  const contentType = resp.headers.get('content-type') || blob.type || 'application/octet-stream'
+  return { blob, contentType }
+}
+
 export function setAuthTokenGetter(getter: ((options?: { skipCache?: boolean }) => Promise<string | null>) | null) {
   authTokenGetter = getter
 }
@@ -152,6 +179,7 @@ function isProtectedEndpoint(endpoint: string, method: string = 'GET'): boolean 
     ep.startsWith('/support/users-with-tickets') ||
     ep.startsWith('/support/tickets/counts') ||
     (ep.startsWith('/support/tickets') && m !== 'POST') ||
+    (ep.startsWith('/support/attachments') && m === 'GET') ||
     ep.includes('/archive') ||
     ep.includes('/unarchive') ||
     ep.includes('/register') ||

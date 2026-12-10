@@ -3,9 +3,16 @@ import { Badge, Container, Cta, Field, Hud, Panel, SectionHead, EmptyState, Brac
 import EsportsHeroVisual from '../components/EsportsHeroVisual'
 import {
   getSupportTickets,
-  getSupportTicketDetails,
+  getMySupportTicketDetails,
   createSupportTicket,
+  replyAsUserToSupportTicket,
+  uploadSupportAttachment,
+  getSupportWebSocketUrl,
+  openSupportAttachmentOnDemand,
+  formatAttachmentSize,
+  getAttachmentTypeLabel,
   formatTicketStatus,
+  type SupportAttachment,
   type SupportTicket,
 } from '../services/support'
 import { useAuthContext } from '../context/AuthContext'
@@ -151,6 +158,18 @@ export default function Support() {
   const [selectedCategory, setSelectedCategory] = useState('Account')
   const [paymentType, setPaymentType] = useState('UPI')
   const [message, setMessage] = useState('')
+  const [createAttachments, setCreateAttachments] = useState<SupportAttachment[]>([])
+  const [uploadingCreateAttachment, setUploadingCreateAttachment] = useState(false)
+
+  // User thread reply & attachment state
+  const [userReplyText, setUserReplyText] = useState('')
+  const [userReplyAttachments, setUserReplyAttachments] = useState<SupportAttachment[]>([])
+  const [uploadingReplyAttachment, setUploadingReplyAttachment] = useState(false)
+  const [isSubmittingUserReply, setIsSubmittingUserReply] = useState(false)
+  const [openingAttachmentId, setOpeningAttachmentId] = useState<string | null>(null)
+  const userThreadScrollRef = useRef<HTMLDivElement>(null)
+  const userThreadEndRef = useRef<HTMLDivElement>(null)
+  const shouldAutoScrollUserThreadRef = useRef(false)
 
   // Pre-fill user data when modal opens
   useEffect(() => {
@@ -198,6 +217,94 @@ export default function Support() {
     fetchTickets(ticketViewArchived, ticketPage)
   }, [isSignedIn, ticketViewArchived, ticketPage])
 
+  // Real-time WebSocket + silent background polling for open user ticket thread (preserves draft & scroll)
+  useEffect(() => {
+    if (!selectedUserTicket || !isSignedIn) return
+    const threadTid = selectedUserTicket.ticket_id || selectedUserTicket.id
+    if (!threadTid) return
+
+    let cancelled = false
+    let syncInFlight = false
+    let ws: WebSocket | null = null
+
+    const syncUserThread = async () => {
+      if (cancelled || syncInFlight) return
+      syncInFlight = true
+      try {
+        const fresh = await getMySupportTicketDetails(threadTid)
+        if (cancelled || !fresh) return
+        const scroller = userThreadScrollRef.current
+        const isNearBottom = scroller
+          ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90
+          : false
+
+        setSelectedUserTicket((prev) => {
+          if (!prev) return null
+          const prevTid = prev.ticket_id || prev.id
+          if (prevTid !== threadTid) return prev
+          const prevMsgs = prev.messages || []
+          const freshMsgs = fresh.messages || []
+          const prevLastId = prevMsgs.length ? prevMsgs[prevMsgs.length - 1]?.id : null
+          const freshLastId = freshMsgs.length ? freshMsgs[freshMsgs.length - 1]?.id : null
+          const hasMessageChanges = prevMsgs.length !== freshMsgs.length || prevLastId !== freshLastId
+
+          if (!hasMessageChanges && prev.status === fresh.status && prev.updated_at === fresh.updated_at) {
+            return prev
+          }
+          if (hasMessageChanges && isNearBottom) {
+            shouldAutoScrollUserThreadRef.current = true
+          }
+          return fresh
+        })
+
+        setUserTickets((prevList) =>
+          prevList.map((row) =>
+            (row.ticket_id || row.id) === threadTid
+              ? { ...row, status: fresh.status, last_message_at: fresh.last_message_at }
+              : row
+          )
+        )
+      } catch {
+        // Silent background sync fallback
+      } finally {
+        syncInFlight = false
+      }
+    }
+
+    try {
+      ws = new WebSocket(getSupportWebSocketUrl())
+      ws.onmessage = (evt) => {
+        try {
+          const data = JSON.parse(evt.data)
+          if (data?.type === 'SUPPORT_TICKET_UPDATED' && data?.ticket_id === threadTid) {
+            void syncUserThread()
+          }
+        } catch {}
+      }
+    } catch {}
+
+    const pollTimer = setInterval(() => {
+      void syncUserThread()
+    }, 3000)
+
+    return () => {
+      cancelled = true
+      clearInterval(pollTimer)
+      if (ws) {
+        try {
+          ws.close()
+        } catch {}
+      }
+    }
+  }, [isSignedIn, selectedUserTicket?.id, selectedUserTicket?.ticket_id])
+
+  useEffect(() => {
+    if (shouldAutoScrollUserThreadRef.current && selectedUserTicket?.messages?.length) {
+      shouldAutoScrollUserThreadRef.current = false
+      userThreadEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    }
+  }, [selectedUserTicket?.messages?.length])
+
   // Hash deep-linking
   useEffect(() => {
     const handleHash = () => {
@@ -244,6 +351,73 @@ export default function Support() {
 
   const isPaymentCategory = ['Payments', 'Wallet', 'Tournament Registration'].includes(selectedCategory)
 
+  const handleUploadFiles = async (
+    files: FileList | null,
+    target: 'create' | 'reply'
+  ) => {
+    if (!files || files.length === 0) return
+    const setUploading = target === 'create' ? setUploadingCreateAttachment : setUploadingReplyAttachment
+    const setList = target === 'create' ? setCreateAttachments : setUserReplyAttachments
+    setUploading(true)
+    try {
+      const uploaded: SupportAttachment[] = []
+      for (const file of Array.from(files)) {
+        const res = await uploadSupportAttachment(file)
+        uploaded.push(res)
+      }
+      setList((prev) => [...prev, ...uploaded])
+    } catch (err: any) {
+      alert(err?.message || 'Failed to upload attachment.')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const handleOpenAttachment = async (att: SupportAttachment) => {
+    if (!att || openingAttachmentId === att.id) return
+    setOpeningAttachmentId(att.id || att.filename)
+    try {
+      const opened = await openSupportAttachmentOnDemand(att)
+      const win = window.open(opened.objectUrl, '_blank', 'noopener,noreferrer')
+      if (!win) {
+        const a = document.createElement('a')
+        a.href = opened.objectUrl
+        a.download = att.filename || 'attachment'
+        a.click()
+      }
+      setTimeout(() => opened.revoke(), 60000)
+    } catch (err: any) {
+      alert(err?.message || 'Failed to open attachment.')
+    } finally {
+      setOpeningAttachmentId(null)
+    }
+  }
+
+  const handleSendUserReply = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!selectedUserTicket || isSubmittingUserReply) return
+    const cleanReply = userReplyText.trim()
+    if (!cleanReply && userReplyAttachments.length === 0) return
+    const tid = selectedUserTicket.ticket_id || selectedUserTicket.id
+    if (!tid) return
+
+    setIsSubmittingUserReply(true)
+    try {
+      const updated = await replyAsUserToSupportTicket(tid, cleanReply, userReplyAttachments)
+      shouldAutoScrollUserThreadRef.current = true
+      setSelectedUserTicket(updated)
+      setUserReplyText('')
+      setUserReplyAttachments([])
+      setUserTickets((prev) =>
+        prev.map((row) => ((row.ticket_id || row.id) === tid ? { ...row, ...updated } : row))
+      )
+    } catch (err: any) {
+      alert(err?.message || 'Failed to send reply.')
+    } finally {
+      setIsSubmittingUserReply(false)
+    }
+  }
+
   const handleSubmitTicket = async (e: FormEvent) => {
     e.preventDefault()
     if (!message.trim() || isSubmitting) return
@@ -258,11 +432,13 @@ export default function Support() {
         payment_type: isPaymentCategory ? paymentType : undefined,
         description: message.trim(),
         message: message.trim(),
+        attachments: createAttachments,
       })
       const ticketNum = res?.ticket_id || res?.ticket_number || res?.id || 'AMT-TICKET'
       setSentTicketNumber(String(ticketNum).toUpperCase())
       setSubject('')
       setMessage('')
+      setCreateAttachments([])
       if (ticketViewArchived) {
         setTicketViewArchived(false)
       }
@@ -475,10 +651,13 @@ export default function Support() {
                 <li
                   key={t.id || (t as any).ticket_id}
                   onClick={() => {
+                    shouldAutoScrollUserThreadRef.current = true
+                    setUserReplyText('')
+                    setUserReplyAttachments([])
                     setSelectedUserTicket(t)
                     const tid = t.ticket_id || t.id
                     if (tid) {
-                      getSupportTicketDetails(tid)
+                      getMySupportTicketDetails(tid)
                         .then((full) => setSelectedUserTicket(full))
                         .catch(() => {})
                     }
@@ -577,7 +756,7 @@ export default function Support() {
               <p className="text-ink/90 whitespace-pre-wrap font-sans text-sm">{selectedUserTicket.description}</p>
             </div>
 
-            <div className="max-h-80 overflow-y-auto space-y-3 pr-1">
+            <div ref={userThreadScrollRef} className="max-h-80 overflow-y-auto space-y-3 pr-1">
               {(selectedUserTicket.messages || []).map((m, idx) => (
                 <div key={m.id || idx} className="border border-white/10 bg-surface/40 p-3.5 space-y-2">
                   <div className="flex items-center justify-between text-[10px] text-dim">
@@ -588,25 +767,90 @@ export default function Support() {
                   </div>
                   <p className="text-ink/90 whitespace-pre-wrap font-sans text-xs">{m.message || m.body_text}</p>
                   {m.attachments && m.attachments.length > 0 && (
-                    <div className="pt-2 border-t border-white/10 space-y-1">
-                      <span className="text-[10px] text-dim uppercase block">Attachments:</span>
-                      {m.attachments.map((att, attIdx) => (
-                        <a
-                          key={att.id || attIdx}
-                          href={att.url || '#'}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-2 text-[11px] text-cyan hover:underline bg-cyan/10 px-2.5 py-1 border border-cyan/25 mr-2"
-                        >
-                          <span>📎</span>
-                          <span>{att.filename}</span>
-                        </a>
-                      ))}
+                    <div className="pt-2 border-t border-white/10 space-y-1.5">
+                      <span className="text-[10px] text-dim uppercase block">Attachments</span>
+                      <div className="flex flex-wrap gap-2">
+                        {m.attachments.map((att, attIdx) => {
+                          const attKey = att.id || att.filename || String(attIdx)
+                          const isOpening = openingAttachmentId === attKey
+                          return (
+                            <button
+                              key={attKey}
+                              type="button"
+                              disabled={isOpening}
+                              onClick={() => handleOpenAttachment(att)}
+                              className="inline-flex items-center gap-2 text-[11px] text-cyan hover:bg-cyan/20 bg-cyan/10 px-2.5 py-1 border border-cyan/25 cursor-pointer disabled:opacity-50"
+                            >
+                              <span>{att.filename}</span>
+                              <span className="text-[10px] text-dim">
+                                {getAttachmentTypeLabel(att.content_type, att.filename)} · {formatAttachmentSize(att.size)}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
                     </div>
                   )}
                 </div>
               ))}
+              <div ref={userThreadEndRef} />
             </div>
+
+            {!selectedUserTicket.is_archived && (
+              <form onSubmit={handleSendUserReply} className="pt-3 border-t border-white/10 space-y-2.5">
+                <textarea
+                  rows={2}
+                  value={userReplyText}
+                  onChange={(e) => setUserReplyText(e.target.value)}
+                  placeholder="Write a follow-up reply to support..."
+                  className="w-full resize-none border border-white/15 bg-surface p-2.5 text-xs text-ink outline-none placeholder:text-white/25 focus:border-cyan font-sans"
+                />
+                {userReplyAttachments.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {userReplyAttachments.map((att) => (
+                      <span
+                        key={att.id}
+                        className="inline-flex items-center gap-2 border border-cyan/30 bg-cyan/10 px-2.5 py-1 text-[11px] text-ink"
+                      >
+                        <span className="truncate max-w-[180px]">{att.filename}</span>
+                        <span className="text-[10px] text-dim">{formatAttachmentSize(att.size)}</span>
+                        <button
+                          type="button"
+                          onClick={() => setUserReplyAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                          className="text-dim hover:text-ink cursor-pointer"
+                          aria-label={`Remove ${att.filename}`}
+                        >
+                          ✕
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="border border-white/15 bg-surface px-3 py-1.5 text-[11px] uppercase text-dim hover:border-cyan hover:text-cyan cursor-pointer">
+                    {uploadingReplyAttachment ? 'Uploading...' : '+ Attach File'}
+                    <input
+                      type="file"
+                      multiple
+                      disabled={uploadingReplyAttachment || isSubmittingUserReply}
+                      accept="image/*,.pdf,.txt,.log,.csv,.json,.md,.zip"
+                      className="hidden"
+                      onChange={(e) => {
+                        void handleUploadFiles(e.target.files, 'reply')
+                        e.currentTarget.value = ''
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingUserReply || uploadingReplyAttachment || (!userReplyText.trim() && userReplyAttachments.length === 0)}
+                    className="border border-cyan bg-cyan px-4 py-1.5 text-[11px] font-bold uppercase text-void hover:brightness-110 disabled:opacity-40 cursor-pointer"
+                  >
+                    {isSubmittingUserReply ? 'Sending...' : 'Send Reply'}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </Modal>
       )}
@@ -741,6 +985,45 @@ export default function Support() {
                   />
                 </div>
 
+                <div>
+                  <label className="text-xs text-dim font-mono block mb-1.5">
+                    Attachments (Optional — Screenshots, PDFs, Logs)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="border border-white/15 bg-surface px-3 py-1.5 font-mono text-xs uppercase text-dim hover:border-cyan hover:text-cyan cursor-pointer">
+                      {uploadingCreateAttachment ? 'Uploading...' : '+ Attach Files'}
+                      <input
+                        type="file"
+                        multiple
+                        disabled={uploadingCreateAttachment || isSubmitting}
+                        accept="image/*,.pdf,.txt,.log,.csv,.json,.md,.zip"
+                        className="hidden"
+                        onChange={(e) => {
+                          void handleUploadFiles(e.target.files, 'create')
+                          e.currentTarget.value = ''
+                        }}
+                      />
+                    </label>
+                    {createAttachments.map((att) => (
+                      <span
+                        key={att.id}
+                        className="inline-flex items-center gap-2 border border-cyan/30 bg-cyan/10 px-2.5 py-1 font-mono text-xs text-ink"
+                      >
+                        <span className="truncate max-w-[180px]">{att.filename}</span>
+                        <span className="text-[10px] text-dim">{formatAttachmentSize(att.size)}</span>
+                        <button
+                          type="button"
+                          onClick={() => setCreateAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                          className="text-dim hover:text-ink cursor-pointer"
+                          aria-label={`Remove ${att.filename}`}
+                        >
+                          ✕
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="pt-2 flex justify-end gap-3">
                   <button
                     type="button"
@@ -749,7 +1032,7 @@ export default function Support() {
                   >
                     Cancel
                   </button>
-                  <Cta type="submit" disabled={isSubmitting}>
+                  <Cta type="submit" disabled={isSubmitting || uploadingCreateAttachment}>
                     {isSubmitting ? 'Submitting...' : 'Submit Support Ticket'}
                   </Cta>
                 </div>
