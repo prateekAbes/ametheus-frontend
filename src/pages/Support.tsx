@@ -13,6 +13,7 @@ import {
   openSupportAttachmentOnDemand,
   formatAttachmentSize,
   getAttachmentTypeLabel,
+  SAFE_INLINE_PREVIEW_IMAGE_MIMES,
   formatTicketStatus,
   type SupportAttachment,
   type SupportTicket,
@@ -382,8 +383,18 @@ export default function Support() {
     setOpeningAttachmentId(att.id || att.filename)
     try {
       const opened = await openSupportAttachmentOnDemand(att)
-      const win = window.open(opened.objectUrl, '_blank', 'noopener,noreferrer')
-      if (!win) {
+      const isSafePreviewable =
+        SAFE_INLINE_PREVIEW_IMAGE_MIMES.has(opened.contentType.toLowerCase()) ||
+        opened.textPreview !== undefined
+      if (isSafePreviewable) {
+        const win = window.open(opened.objectUrl, '_blank', 'noopener,noreferrer')
+        if (!win) {
+          const a = document.createElement('a')
+          a.href = opened.objectUrl
+          a.download = att.filename || 'attachment'
+          a.click()
+        }
+      } else {
         const a = document.createElement('a')
         a.href = opened.objectUrl
         a.download = att.filename || 'attachment'

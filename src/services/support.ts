@@ -112,12 +112,16 @@ export async function getMySupportTicketDetails(ticketId: string): Promise<Suppo
   return apiClient<SupportTicket>(`/support/my-tickets/${ticketId}`, { cache: 'no-store' })
 }
 
-export async function uploadSupportAttachment(file: File): Promise<SupportAttachment> {
+export async function uploadSupportAttachment(
+  file: File,
+  idempotencyKey?: string
+): Promise<SupportAttachment> {
   const form = new FormData()
   form.append('file', file)
   return apiClient<SupportAttachment>('/support/attachments', {
     method: 'POST',
     body: form,
+    headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
   })
 }
 
@@ -135,8 +139,9 @@ export async function openSupportAttachmentOnDemand(att: SupportAttachment): Pro
   const target = assertAttachmentOpenAllowed(att)
   const { blob, contentType } = await fetchAuthorizedBlob(target)
   const safeType = sanitizeEffectivePreviewMime(contentType || att.detected_mime || att.content_type)
+  const safeBlob = blob.type === safeType ? blob : new Blob([blob], { type: safeType })
 
-  const objectUrl = URL.createObjectURL(blob)
+  const objectUrl = URL.createObjectURL(safeBlob)
   let textPreview: string | undefined
   if (
     safeType === 'text/plain' ||
@@ -146,7 +151,7 @@ export async function openSupportAttachmentOnDemand(att: SupportAttachment): Pro
     /\.(txt|log|csv|json|md)$/i.test(att.filename || '')
   ) {
     try {
-      const fullText = await blob.text()
+      const fullText = await safeBlob.text()
       textPreview = fullText.length > 50000 ? `${fullText.slice(0, 50000)}\n\n... [truncated for preview]` : fullText
     } catch {}
   }
