@@ -94,14 +94,37 @@ export interface PayoutRecord {
   payout_type: string
   user_id: string
   user_name?: string
+  recipient_user_id?: string
+  recipient_username?: string
+  tournament_id?: string
+  tournament_title?: string
+  placement?: string
+  rank_or_placement?: string
+  team_name?: string
+  transaction_id?: string
   amount_inr: number
   destination: string
   upi_id?: string
   game_name?: string
-  status: 'PENDING' | 'PAID' | 'REJECTED'
+  status: 'PENDING' | 'PAID' | 'REJECTED' | 'PROCESSING' | string
   outgoing_utr?: string
   rejection_reason?: string
+  issued_at?: string
   created_at: string
+}
+
+export interface LatestWinnerRecord {
+  tournament_id?: string | null
+  tournament_title: string
+  game: string
+  placement: string
+  user_id: string
+  username: string
+  team_name?: string | null
+  prize_amount: number
+  payout_status: 'paid' | 'pending' | string
+  transaction_id: string
+  issued_at: string
 }
 
 export interface UpiAccount {
@@ -527,17 +550,33 @@ export async function getAdminPayouts(statusFilter?: string): Promise<PayoutReco
   return apiClient<PayoutRecord[]>(`/admin/payouts${q}`)
 }
 
-export async function createWinningPayout(payload: {
-  user_id: string
-  game_id: string
-  rank_or_placement: string
-  amount_inr: number
-  destination: string
-  upi_id?: string
-}): Promise<any> {
-  return apiClient('/admin/payouts/create-winning', {
+export async function getLatestTournamentWinners(limit = 20): Promise<LatestWinnerRecord[]> {
+  return apiClient<LatestWinnerRecord[]>(`/admin/tournaments/winners/latest?limit=${limit}`)
+}
+
+export async function createWinningPayout(
+  payload: {
+    user_id: string
+    recipient_user_id?: string
+    tournament_id?: string
+    game_id?: string
+    placement?: string
+    rank_or_placement?: string
+    team_name?: string
+    amount_inr: number
+    destination: string
+    upi_id?: string
+  },
+  idempotencyKey?: string,
+): Promise<any> {
+  return apiClient('/admin/tournaments/payouts', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+    body: JSON.stringify({
+      ...payload,
+      recipient_user_id: payload.recipient_user_id || payload.user_id,
+      placement: payload.placement || payload.rank_or_placement,
+    }),
   })
 }
 

@@ -23,6 +23,7 @@ import {
   toggleUpiAccountStatus,
   uploadUpiAccountQr,
   getAdminPayouts,
+  getLatestTournamentWinners,
   createWinningPayout,
   completePayout,
   rejectPayout,
@@ -59,6 +60,7 @@ import {
   PendingPayment,
   RegistrationRevenueAnalytics,
   PayoutRecord,
+  LatestWinnerRecord,
   UpiAccount,
   SupportTicket,
   formatTicketStatus,
@@ -379,9 +381,34 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
   const [uploadingQrAccId, setUploadingQrAccId] = useState<string | null>(null)
   const [isUploadingNewUpiQr, setIsUploadingNewUpiQr] = useState(false)
 
-  // Payout Modals
+  // Payout Modals & Latest Winners
+  const [latestWinners, setLatestWinners] = useState<LatestWinnerRecord[]>([])
   const [isPayoutModalOpen, setIsPayoutModalOpen] = useState(false)
-  const [newPayout, setNewPayout] = useState({ user_id: '', game_id: '', rank_or_placement: '1st Place', amount_inr: 5000, destination: 'WALLET' })
+  const [isSubmittingPayout, setIsSubmittingPayout] = useState(false)
+  const [payoutError, setPayoutError] = useState<string | null>(null)
+  const [payoutUserFilter, setPayoutUserFilter] = useState('')
+  const [payoutConfirmation, setPayoutConfirmation] = useState<{
+    transaction_id: string
+    recipient_user_id: string
+    recipient_username: string
+    amount_inr: number
+    tournament_title: string
+    placement: string
+    payout_status: string
+    idempotent_replay?: boolean
+  } | null>(null)
+  const [copiedWinnerUid, setCopiedWinnerUid] = useState<string | null>(null)
+  const payoutIdemKeyRef = useRef<string>('')
+  const [newPayout, setNewPayout] = useState({
+    user_id: '',
+    tournament_id: '',
+    game_id: '',
+    rank_or_placement: '1st Place',
+    team_name: '',
+    amount_inr: 5000,
+    destination: 'WALLET',
+    upi_id: '',
+  })
   const [completePayoutId, setCompletePayoutId] = useState<string | null>(null)
   const [outgoingUtr, setOutgoingUtr] = useState('')
 
@@ -870,6 +897,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
         fTour,
         upiList,
         payList,
+        winnersList,
         tixList,
         regList,
         eStat,
@@ -897,6 +925,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
         getFeaturedTournament().catch(() => null),
         getAdminUpiAccounts().catch(() => []),
         getAdminPayouts().catch(() => []),
+        getLatestTournamentWinners(20).catch(() => []),
         getAdminSupportTickets({
           limit: SUPPORT_PAGE_SIZE,
           skip: (Math.max(1, supportPageRef.current) - 1) * SUPPORT_PAGE_SIZE,
@@ -932,6 +961,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
       setFeaturedTour(fTour)
       setUpiAccounts(Array.isArray(upiList) ? upiList : [])
       setPayouts(Array.isArray(payList) ? payList : [])
+      setLatestWinners(Array.isArray(winnersList) ? winnersList : [])
       const resolvedTix = Array.isArray(tixList) ? tixList : ((tixList as any)?.tickets || [])
       setTickets(resolvedTix)
       if (!Array.isArray(tixList) && typeof (tixList as any)?.total === 'number') {
@@ -1386,16 +1416,109 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
     }
   }
 
+  const handleCopyWinnerUid = async (uid: string) => {
+    try {
+      await navigator.clipboard.writeText(uid)
+      setCopiedWinnerUid(uid)
+      setTimeout(() => setCopiedWinnerUid((prev) => (prev === uid ? null : prev)), 2000)
+    } catch {
+      // Clipboard write may fail if permission denied
+    }
+  }
+
+  const openPayoutModal = () => {
+    setPayoutError(null)
+    setPayoutUserFilter('')
+    payoutIdemKeyRef.current = `payout_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+    setIsPayoutModalOpen(true)
+  }
+
   const handleCreatePayout = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (isSubmittingPayout) return
+    const trimmedUid = newPayout.user_id.trim()
+    if (!trimmedUid) {
+      setPayoutError('Canonical unique User ID is required.')
+      return
+    }
+    if (!Number.isFinite(Number(newPayout.amount_inr)) || Number(newPayout.amount_inr) <= 0) {
+      setPayoutError('Prize payout amount must be greater than ₹0.')
+      return
+    }
+    if (newPayout.destination === 'UPI' && !newPayout.upi_id.trim()) {
+      setPayoutError('UPI ID is required for Direct UPI disbursement.')
+      return
+    }
+
+    setIsSubmittingPayout(true)
+    setPayoutError(null)
     try {
-      await createWinningPayout(newPayout)
-      showToast('Winning payout record created.')
+      const selectedTour = tournaments.find((t) => t.id === newPayout.tournament_id)
+      const resolvedGameId = newPayout.game_id || selectedTour?.game_id || games[0]?.id || ''
+      const idemKey =
+        payoutIdemKeyRef.current ||
+        `payout_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+      payoutIdemKeyRef.current = idemKey
+
+      const res = await createWinningPayout(
+        {
+          user_id: trimmedUid,
+          recipient_user_id: trimmedUid,
+          tournament_id: newPayout.tournament_id || undefined,
+          game_id: resolvedGameId || undefined,
+          placement: newPayout.rank_or_placement.trim(),
+          rank_or_placement: newPayout.rank_or_placement.trim(),
+          team_name: newPayout.team_name.trim() || undefined,
+          amount_inr: Number(newPayout.amount_inr),
+          destination: newPayout.destination,
+          upi_id: newPayout.destination === 'UPI' ? newPayout.upi_id.trim() : undefined,
+        },
+        idemKey,
+      )
+
+      const confirmedUid = res?.recipient_user_id || trimmedUid
+      const confirmedTxn = res?.transaction_id || res?.payout_id || 'Recorded'
+      const confirmedUsername =
+        res?.recipient_username ||
+        users.find((u) => u.id === confirmedUid)?.username ||
+        confirmedUid
+
+      setPayoutConfirmation({
+        transaction_id: confirmedTxn,
+        recipient_user_id: confirmedUid,
+        recipient_username: confirmedUsername,
+        amount_inr: Number(res?.amount_inr ?? newPayout.amount_inr),
+        tournament_title: res?.tournament_title || selectedTour?.title || 'Tournament Prize',
+        placement: res?.placement || newPayout.rank_or_placement.trim(),
+        payout_status: res?.payout_status || (newPayout.destination === 'WALLET' ? 'paid' : 'pending'),
+        idempotent_replay: Boolean(res?.idempotent_replay),
+      })
+      showToast(`Prize issued — Txn ${confirmedTxn} (User ID: ${confirmedUid})`)
       setIsPayoutModalOpen(false)
-      setNewPayout({ user_id: '', game_id: '', rank_or_placement: '1st Place', amount_inr: 5000, destination: 'WALLET' })
+      setNewPayout({
+        user_id: '',
+        tournament_id: '',
+        game_id: '',
+        rank_or_placement: '1st Place',
+        team_name: '',
+        amount_inr: 5000,
+        destination: 'WALLET',
+        upi_id: '',
+      })
+      setPayoutUserFilter('')
+      payoutIdemKeyRef.current = ''
+
+      const [freshWinners, freshPayouts] = await Promise.all([
+        getLatestTournamentWinners(20).catch(() => []),
+        getAdminPayouts().catch(() => []),
+      ])
+      setLatestWinners(Array.isArray(freshWinners) ? freshWinners : [])
+      if (Array.isArray(freshPayouts)) setPayouts(freshPayouts)
       loadData()
     } catch (err: any) {
-      alert(err.message || 'Failed to create payout')
+      setPayoutError(err?.message || 'Failed to issue prize payout')
+    } finally {
+      setIsSubmittingPayout(false)
     }
   }
 
@@ -4345,59 +4468,161 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
 
         {/* TAB 6: PAYOUTS LEDGER */}
         {tab === 'PAYOUTS LEDGER' && (
-          <div className="mt-8 space-y-6">
-            <div className="flex items-center justify-between border-b border-white/10 pb-4">
+          <div className="mt-8 space-y-8">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/10 pb-4">
               <div>
-                <h2 className="font-display text-3xl font-black uppercase">Tournament Winnings & Payouts</h2>
-                <p className="text-xs text-dim">Track prize disbursement audit trail and certify bank outgoing IMPS UTRs.</p>
+                <h2 className="font-display text-3xl font-black uppercase">Tournament Winnings &amp; Payouts</h2>
+                <p className="text-xs text-dim">Issue verified prize payouts strictly by canonical User ID and monitor recent tournament winners.</p>
               </div>
               <button
-                onClick={() => setIsPayoutModalOpen(true)}
-                className="border border-ok bg-ok px-4 py-2 font-mono text-xs uppercase text-void font-bold hover:brightness-110 transition-all"
+                onClick={openPayoutModal}
+                className="border border-ok bg-ok px-4 py-2 font-mono text-xs uppercase text-void font-bold hover:brightness-110 transition-all cursor-pointer"
               >
                 + Issue Prize Payout
               </button>
             </div>
 
-            <div className="overflow-x-auto border border-white/15 bg-graphite">
-              <table className="w-full text-left font-mono text-xs">
-                <thead>
-                  <tr className="border-b border-white/10 bg-surface/50 text-dim">
-                    <th className="p-4">WINNER</th>
-                    <th className="p-4">AMOUNT</th>
-                    <th className="p-4">DESTINATION</th>
-                    <th className="p-4">STATUS</th>
-                    <th className="p-4 text-right">ACTION</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {payouts.map((pay) => (
-                    <tr key={pay.id}>
-                      <td className="p-4">
-                        <div className="font-bold text-ink">{pay.user_name || pay.user_id}</div>
-                        <div className="text-dim text-[11px]">{pay.game_name || 'Tournament'}</div>
-                      </td>
-                      <td className="p-4 font-bold text-ok">{inr(pay.amount_inr)}</td>
-                      <td className="p-4 text-dim">{pay.destination} {pay.upi_id ? `(${pay.upi_id})` : ''}</td>
-                      <td className="p-4">
-                        <span className={`px-2 py-0.5 border ${pay.status === 'PAID' ? 'border-ok text-ok' : pay.status === 'PENDING' ? 'border-warn text-warn' : 'border-live text-live'}`}>
-                          {pay.status}
-                        </span>
-                      </td>
-                      <td className="p-4 text-right">
-                        {pay.status === 'PENDING' && (
-                          <button
-                            onClick={() => setCompletePayoutId(pay.id)}
-                            className="border border-ok/50 bg-ok/10 px-3 py-1 font-mono text-xs text-ok hover:bg-ok/20 transition-colors uppercase"
-                          >
-                            Disburse IMPS
-                          </button>
-                        )}
-                      </td>
+            {payoutConfirmation && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border border-ok/35 bg-ok/10 px-4 py-3 font-mono text-xs">
+                <div className="space-y-1">
+                  <div className="text-ok font-bold uppercase">
+                    {payoutConfirmation.idempotent_replay ? 'Idempotent Payout Confirmed' : 'Prize Payout Confirmed'} — {inr(payoutConfirmation.amount_inr)}
+                  </div>
+                  <div className="text-ink/90">
+                    Recipient: <span className="font-bold">{payoutConfirmation.recipient_username}</span> · User ID:{' '}
+                    <span className="text-cyan select-all">{payoutConfirmation.recipient_user_id}</span> · Txn:{' '}
+                    <span className="text-ink select-all">{payoutConfirmation.transaction_id}</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPayoutConfirmation(null)}
+                  className="self-start sm:self-center text-dim hover:text-ink uppercase text-[11px] cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {/* Latest Tournament Winners */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-lg font-bold uppercase tracking-wide text-ink">
+                  Latest Tournament Winners
+                </h3>
+                <span className="font-mono text-[11px] text-dim">
+                  {latestWinners.length} {latestWinners.length === 1 ? 'winner' : 'winners'}
+                </span>
+              </div>
+
+              <div className="overflow-x-auto border border-white/10 bg-graphite">
+                <table className="w-full text-left font-mono text-xs">
+                  <thead>
+                    <tr className="border-b border-white/10 bg-surface/40 text-dim">
+                      <th className="p-3.5">TOURNAMENT</th>
+                      <th className="p-3.5">PLACEMENT</th>
+                      <th className="p-3.5">WINNER</th>
+                      <th className="p-3.5">PRIZE (₹)</th>
+                      <th className="p-3.5">STATUS</th>
+                      <th className="p-3.5 text-right">DATE / TIME</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {latestWinners.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="p-6 text-center text-dim">
+                          No tournament winners recorded yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      latestWinners.map((w, idx) => (
+                        <tr key={`${w.transaction_id}-${idx}`} className="hover:bg-white/[0.02] transition-colors">
+                          <td className="p-3.5">
+                            <div className="font-bold text-ink">{w.tournament_title || 'Tournament Prize'}</div>
+                            <div className="text-[11px] text-dim">{w.game}</div>
+                          </td>
+                          <td className="p-3.5 text-ink">{w.placement}</td>
+                          <td className="p-3.5">
+                            <div className="font-bold text-ink">
+                              {w.username}
+                              {w.team_name ? <span className="ml-1.5 font-normal text-dim">({w.team_name})</span> : null}
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-2 text-[11px] text-dim">
+                              <span className="select-all truncate max-w-[180px]" title={w.user_id}>{w.user_id}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyWinnerUid(w.user_id)}
+                                className="text-cyan hover:underline uppercase text-[10px] cursor-pointer"
+                              >
+                                {copiedWinnerUid === w.user_id ? 'Copied' : 'Copy ID'}
+                              </button>
+                            </div>
+                          </td>
+                          <td className="p-3.5 font-bold text-ok">{inr(w.prize_amount)}</td>
+                          <td className="p-3.5">
+                            <span className={`uppercase ${w.payout_status === 'paid' ? 'text-ok' : 'text-warn'}`}>
+                              {w.payout_status}
+                            </span>
+                          </td>
+                          <td className="p-3.5 text-right text-dim whitespace-nowrap">
+                            <div>{formatAuditTimestamp(w.issued_at)}</div>
+                            <div className="text-[10px] text-dim/70">{w.transaction_id}</div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Payouts Ledger */}
+            <div className="space-y-3">
+              <h3 className="font-display text-lg font-bold uppercase tracking-wide text-ink">
+                Disbursement Ledger
+              </h3>
+              <div className="overflow-x-auto border border-white/15 bg-graphite">
+                <table className="w-full text-left font-mono text-xs">
+                  <thead>
+                    <tr className="border-b border-white/10 bg-surface/50 text-dim">
+                      <th className="p-4">WINNER</th>
+                      <th className="p-4">AMOUNT</th>
+                      <th className="p-4">DESTINATION</th>
+                      <th className="p-4">STATUS</th>
+                      <th className="p-4 text-right">ACTION</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {payouts.map((pay) => (
+                      <tr key={pay.id}>
+                        <td className="p-4">
+                          <div className="font-bold text-ink">{pay.recipient_username || pay.user_name || pay.user_id}</div>
+                          <div className="text-dim text-[11px]">
+                            {pay.tournament_title || pay.game_name || 'Tournament'} · UID: {pay.recipient_user_id || pay.user_id}
+                          </div>
+                        </td>
+                        <td className="p-4 font-bold text-ok">{inr(pay.amount_inr)}</td>
+                        <td className="p-4 text-dim">{pay.destination} {pay.upi_id ? `(${pay.upi_id})` : ''}</td>
+                        <td className="p-4">
+                          <span className={`uppercase ${pay.status === 'PAID' ? 'text-ok' : pay.status === 'PENDING' ? 'text-warn' : 'text-live'}`}>
+                            {pay.status}
+                          </span>
+                        </td>
+                        <td className="p-4 text-right">
+                          {pay.status === 'PENDING' && (
+                            <button
+                              onClick={() => setCompletePayoutId(pay.id)}
+                              className="border border-ok/50 bg-ok/10 px-3 py-1 font-mono text-xs text-ok hover:bg-ok/20 transition-colors uppercase cursor-pointer"
+                            >
+                              Disburse IMPS
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}
@@ -6435,40 +6660,210 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
       )}
 
       {/* Issue Prize Payout Modal */}
-      {isPayoutModalOpen && (
+      {isPayoutModalOpen && (() => {
+        const trimmedTargetUid = newPayout.user_id.trim()
+        const matchedRecipient = trimmedTargetUid
+          ? users.find((u) => u.id === trimmedTargetUid)
+          : undefined
+        const filterTerm = payoutUserFilter.trim().toLowerCase()
+        const selectableUsers = users.filter((u) => {
+          if (!filterTerm) return true
+          return (
+            u.id.toLowerCase().includes(filterTerm) ||
+            (u.username || '').toLowerCase().includes(filterTerm) ||
+            (u.email || '').toLowerCase().includes(filterTerm)
+          )
+        })
+
+        return (
         <Portal lockScroll>
           <div role="dialog" aria-modal className="fixed inset-0 z-[100] flex items-center justify-center bg-void/85 p-3 sm:p-6 backdrop-blur-md overflow-hidden select-none">
-            <div className="relative w-full max-w-md max-h-[min(90vh,calc(100svh-2rem))] overflow-y-auto border border-white/20 bg-graphite p-6 shadow-2xl select-text">
-              <h3 className="font-display text-2xl font-black uppercase text-ink">Issue Prize Payout</h3>
-              <form onSubmit={handleCreatePayout} className="mt-4 space-y-3 font-mono text-xs">
+            <div className="relative w-full max-w-lg max-h-[min(90vh,calc(100svh-2rem))] overflow-y-auto border border-white/20 bg-graphite p-6 shadow-2xl select-text">
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <h3 className="font-display text-2xl font-black uppercase text-ink">Issue Prize Payout</h3>
+                <button
+                  type="button"
+                  disabled={isSubmittingPayout}
+                  onClick={() => setIsPayoutModalOpen(false)}
+                  className="font-mono text-xs text-dim hover:text-ink uppercase cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+
+              <form onSubmit={handleCreatePayout} className="mt-4 space-y-3.5 font-mono text-xs">
+                {payoutError && (
+                  <div className="border border-live/50 bg-live/10 px-3 py-2 text-live text-[11px]">
+                    {payoutError}
+                  </div>
+                )}
+
                 <div>
-                  <label className="text-dim">Player User ID / Username</label>
-                  <input required placeholder="User ID" value={newPayout.user_id} onChange={(e) => setNewPayout({ ...newPayout, user_id: e.target.value })} className="mt-1 w-full border border-white/15 bg-surface p-2.5 text-ink outline-none" />
-                </div>
-                <div>
-                  <label className="text-dim">Placement</label>
-                  <input required placeholder="e.g. 1st Place Champion" value={newPayout.rank_or_placement} onChange={(e) => setNewPayout({ ...newPayout, rank_or_placement: e.target.value })} className="mt-1 w-full border border-white/15 bg-surface p-2.5 text-ink outline-none" />
-                </div>
-                <div>
-                  <label className="text-dim">Prize Amount (₹)</label>
-                  <input required type="number" min="1" value={newPayout.amount_inr} onChange={(e) => setNewPayout({ ...newPayout, amount_inr: Number(e.target.value) })} className="mt-1 w-full border border-white/15 bg-surface p-2.5 text-ink outline-none" />
-                </div>
-                <div>
-                  <label className="text-dim">Disbursement Method</label>
-                  <select value={newPayout.destination} onChange={(e) => setNewPayout({ ...newPayout, destination: e.target.value })} className="mt-1 w-full border border-white/15 bg-surface p-2.5 text-ink outline-none">
-                    <option value="WALLET">Player Platform Wallet</option>
-                    <option value="UPI">Direct UPI IMPS</option>
+                  <label className="text-dim uppercase text-[11px]">Tournament</label>
+                  <select
+                    value={newPayout.tournament_id}
+                    onChange={(e) => {
+                      const tid = e.target.value
+                      const tour = tournaments.find((t) => t.id === tid)
+                      payoutIdemKeyRef.current = `payout_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+                      setNewPayout({
+                        ...newPayout,
+                        tournament_id: tid,
+                        game_id: tour?.game_id || newPayout.game_id,
+                      })
+                    }}
+                    className="mt-1 w-full border border-white/15 bg-surface p-2.5 text-ink outline-none"
+                  >
+                    <option value="">— Select Tournament (Optional) —</option>
+                    {tournaments.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.title} ({t.game_name || 'Game'})
+                        {t.prize_pool_inr ? ` — Pool ${inr(t.prize_pool_inr)}` : ''}
+                      </option>
+                    ))}
                   </select>
                 </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-dim uppercase text-[11px]">Select Recipient Account (Username — Unique User ID)</label>
+                  <input
+                    type="text"
+                    placeholder="Filter players by username, email, or user_id..."
+                    value={payoutUserFilter}
+                    onChange={(e) => setPayoutUserFilter(e.target.value)}
+                    className="w-full border border-white/10 bg-surface/60 px-2.5 py-2 text-ink placeholder:text-dim/60 outline-none"
+                  />
+                  <select
+                    value={matchedRecipient ? matchedRecipient.id : ''}
+                    onChange={(e) => {
+                      payoutIdemKeyRef.current = `payout_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+                      setNewPayout({ ...newPayout, user_id: e.target.value })
+                    }}
+                    className="w-full border border-white/15 bg-surface p-2.5 text-ink outline-none"
+                  >
+                    <option value="">— Choose Player by User ID —</option>
+                    {selectableUsers.slice(0, 100).map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.username || u.display_name || 'Player'} — {u.id}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-dim uppercase text-[11px]">Canonical Unique User ID (`user_id`)</label>
+                  <input
+                    required
+                    placeholder="Exact canonical user_id (never username or email)"
+                    value={newPayout.user_id}
+                    onChange={(e) => {
+                      payoutIdemKeyRef.current = `payout_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+                      setNewPayout({ ...newPayout, user_id: e.target.value })
+                    }}
+                    className="mt-1 w-full border border-white/15 bg-surface p-2.5 text-cyan outline-none"
+                  />
+                  {matchedRecipient ? (
+                    <div className="mt-1.5 border border-ok/30 bg-ok/5 px-2.5 py-1.5 text-[11px] text-ink/90">
+                      Verified Target: <span className="font-bold text-ink">{matchedRecipient.username}</span> · ID:{' '}
+                      <span className="text-cyan">{matchedRecipient.id}</span> · Wallet: {inr(Number(matchedRecipient.inr_balance || 0))}
+                    </div>
+                  ) : trimmedTargetUid ? (
+                    <div className="mt-1 text-[11px] text-dim">
+                      Target will be verified strictly by unique <code className="text-cyan">user_id</code> on server.
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-dim uppercase text-[11px]">Placement</label>
+                    <input
+                      required
+                      placeholder="e.g. 1st"
+                      value={newPayout.rank_or_placement}
+                      onChange={(e) => {
+                        payoutIdemKeyRef.current = `payout_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+                        setNewPayout({ ...newPayout, rank_or_placement: e.target.value })
+                      }}
+                      className="mt-1 w-full border border-white/15 bg-surface p-2.5 text-ink outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-dim uppercase text-[11px]">Team Name (Optional)</label>
+                    <input
+                      placeholder="Squad / Team"
+                      value={newPayout.team_name}
+                      onChange={(e) => setNewPayout({ ...newPayout, team_name: e.target.value })}
+                      className="mt-1 w-full border border-white/15 bg-surface p-2.5 text-ink outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-dim uppercase text-[11px]">Prize Amount (₹)</label>
+                    <input
+                      required
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      value={newPayout.amount_inr}
+                      onChange={(e) => {
+                        payoutIdemKeyRef.current = `payout_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+                        setNewPayout({ ...newPayout, amount_inr: Number(e.target.value) })
+                      }}
+                      className="mt-1 w-full border border-white/15 bg-surface p-2.5 text-ink outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-dim uppercase text-[11px]">Disbursement Method</label>
+                    <select
+                      value={newPayout.destination}
+                      onChange={(e) => setNewPayout({ ...newPayout, destination: e.target.value })}
+                      className="mt-1 w-full border border-white/15 bg-surface p-2.5 text-ink outline-none"
+                    >
+                      <option value="WALLET">Player Platform Wallet</option>
+                      <option value="UPI">Direct UPI IMPS</option>
+                    </select>
+                  </div>
+                </div>
+
+                {newPayout.destination === 'UPI' && (
+                  <div>
+                    <label className="text-dim uppercase text-[11px]">Recipient UPI ID</label>
+                    <input
+                      required
+                      placeholder="e.g. winner@okaxis"
+                      value={newPayout.upi_id}
+                      onChange={(e) => setNewPayout({ ...newPayout, upi_id: e.target.value })}
+                      className="mt-1 w-full border border-white/15 bg-surface p-2.5 text-ink outline-none"
+                    />
+                  </div>
+                )}
+
                 <div className="pt-2 flex justify-end gap-2">
-                  <button type="button" onClick={() => setIsPayoutModalOpen(false)} className="border border-white/20 px-3 py-1.5 uppercase text-dim cursor-pointer">Cancel</button>
-                  <button type="submit" className="border border-cyan bg-cyan px-4 py-1.5 uppercase text-void font-bold cursor-pointer">Issue Payout</button>
+                  <button
+                    type="button"
+                    disabled={isSubmittingPayout}
+                    onClick={() => setIsPayoutModalOpen(false)}
+                    className="border border-white/20 px-3 py-1.5 uppercase text-dim cursor-pointer disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingPayout}
+                    className="border border-cyan bg-cyan px-4 py-1.5 uppercase text-void font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {isSubmittingPayout ? 'Issuing Payout...' : 'Issue Payout'}
+                  </button>
                 </div>
               </form>
             </div>
           </div>
         </Portal>
-      )}
+        )
+      })()}
 
       {/* CREATE TOURNAMENT MODAL */}
       {isCreateTourOpen && (
