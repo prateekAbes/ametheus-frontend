@@ -23,6 +23,7 @@ import Rules from './pages/Rules'
 import Admin from './pages/Admin'
 import AdminLiveTournament from './pages/AdminLiveTournament'
 import LiveTournament from './pages/LiveTournament'
+import TournamentOverlay from './pages/TournamentOverlay'
 import Organizer from './pages/Organizer'
 import Auth from './pages/Auth'
 import ErrorPage from './pages/ErrorPage'
@@ -30,6 +31,7 @@ import States from './pages/States'
 import { RequireAuth, RequireOrganizer, RequireSuperAdmin } from './components/RouteGuards'
 
 export const router = createBrowserRouter([
+  { path: '/overlay/tournaments/:id', Component: TournamentOverlay },
   { path: '/login', Component: Auth },
   { path: '/login/*', Component: Auth },
   { path: '/sign-in', Component: Auth },

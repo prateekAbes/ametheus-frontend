@@ -7,6 +7,11 @@ import {
   normalizeTournament,
   Tournament,
 } from '../services/tournaments'
+import {
+  fetchLiveTournamentsEngine,
+  type EngineTournamentSummary,
+} from '../services/tournamentEngine'
+import { useTournamentLiveSync } from '../hooks/useTournamentLiveSync'
 import { LiveTournamentCard } from '../components/live-tournament/LiveTournamentCard'
 import { LiveTournamentDetail } from '../components/live-tournament/LiveTournamentDetail'
 import type {
@@ -19,25 +24,23 @@ import type {
 const STATUS_FILTERS = ['ALL', 'LIVE', 'SCHEDULED', 'COMPLETED'] as const
 type StatusFilter = (typeof STATUS_FILTERS)[number]
 
-/** Normalizes a raw backend tournament into a fully typed LiveTournamentItem */
-function toLiveTournamentItem(t: Tournament): LiveTournamentItem {
+/** Normalizes a backend tournament (merged with live engine summary if present) into LiveTournamentItem */
+function toLiveTournamentItem(t: Tournament, engineMeta?: EngineTournamentSummary): LiveTournamentItem {
   const norm = normalizeTournament(t)
 
-  // Competition format: strictly BATTLE_ROYALE or KNOCKOUT
-  const fmtLower = (norm.format || (t as any).match_structure || (t as any).tournament_type || '').toLowerCase()
+  const fmtSource = engineMeta?.format || norm.format || (t as any).match_structure || (t as any).tournament_type || ''
+  const fmtLower = fmtSource.toLowerCase()
   const competitionFormat: CompetitionFormat =
     fmtLower.includes('battle') || fmtLower.includes('royale') || fmtLower.includes('br')
       ? 'BATTLE_ROYALE'
       : 'KNOCKOUT'
 
-  // Participant format: strictly SOLO or TEAM
   const participantFormat: ParticipantFormat =
-    norm.isSolo || (norm.participationMode || '').toUpperCase() === 'SOLO'
+    norm.isSolo || (norm.participationMode || '').toUpperCase() === 'SOLO' || engineMeta?.team_size === 1
       ? 'SOLO'
       : 'TEAM'
 
-  // Lifecycle status: strictly LIVE, SCHEDULED, or COMPLETED
-  const stUpper = (norm.status || '').toUpperCase()
+  const stUpper = (engineMeta?.status || norm.status || '').toUpperCase()
   let lifecycleStatus: TournamentLifecycle = 'SCHEDULED'
   if (['LIVE', 'ONGOING', 'IN_PROGRESS'].includes(stUpper)) {
     lifecycleStatus = 'LIVE'
@@ -70,13 +73,15 @@ function toLiveTournamentItem(t: Tournament): LiveTournamentItem {
       : null
 
   const maxTeamsRaw =
-    t.max_teams !== undefined && t.max_teams !== null
+    engineMeta?.registration_capacity ??
+    (t.max_teams !== undefined && t.max_teams !== null
       ? Number(t.max_teams)
       : (t as any).maxTeams !== undefined && (t as any).maxTeams !== null
       ? Number((t as any).maxTeams)
-      : null
+      : null)
 
   const streamUrl =
+    engineMeta?.broadcast?.stream_url ||
     t.stream_url ||
     t.live_stream_url ||
     (t as any).streamUrl ||
@@ -85,6 +90,7 @@ function toLiveTournamentItem(t: Tournament): LiveTournamentItem {
 
   return {
     ...norm,
+    gameName: engineMeta?.game || norm.gameName,
     competitionFormat,
     participantFormat,
     lifecycleStatus,
@@ -93,6 +99,7 @@ function toLiveTournamentItem(t: Tournament): LiveTournamentItem {
     confirmedTeamsRaw,
     maxTeamsRaw,
     streamUrl,
+    currentlyChallenging: engineMeta?.currently_challenging || null,
   }
 }
 
@@ -101,7 +108,6 @@ export default function LiveTournament() {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
 
-  // Selected tournament ID from route param (/live-tournaments/:id) or query param (?id=...)
   const targetId = params.id || searchParams.get('id')
 
   const [tournaments, setTournaments] = useState<LiveTournamentItem[]>([])
@@ -110,34 +116,70 @@ export default function LiveTournament() {
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [errorDetail, setErrorDetail] = useState<string | null>(null)
 
-  // Filters
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL')
 
-  // 1. Fetch tournament listing
-  useEffect(() => {
-    let isMounted = true
-    setLoadingList(true)
+  const loadListing = useCallback(async () => {
+    try {
+      const [legacyList, engineLive] = await Promise.all([
+        getTournaments().catch(() => [] as Tournament[]),
+        fetchLiveTournamentsEngine().catch(() => [] as EngineTournamentSummary[]),
+      ])
+      const engineById = new Map<string, EngineTournamentSummary>()
+      for (const em of engineLive) {
+        engineById.set(em.tournament_id, em)
+        if (em.slug) engineById.set(em.slug, em)
+      }
 
-    getTournaments()
-      .then((data) => {
-        if (!isMounted) return
-        const liveItems = (data || []).map(toLiveTournamentItem)
-        setTournaments(liveItems)
-      })
-      .catch(() => {
-        if (!isMounted) return
-        setTournaments([])
-      })
-      .finally(() => {
-        if (isMounted) setLoadingList(false)
-      })
-
-    return () => {
-      isMounted = false
+      const seenIds = new Set<string>()
+      const merged: LiveTournamentItem[] = []
+      for (const t of legacyList) {
+        const meta = engineById.get(t.id) || engineById.get(t.slug)
+        seenIds.add(t.id)
+        merged.push(toLiveTournamentItem(t, meta))
+      }
+      // Include any engine-created tournament not yet in legacyList response
+      for (const em of engineLive) {
+        if (!seenIds.has(em.tournament_id)) {
+          merged.push(
+            toLiveTournamentItem(
+              {
+                id: em.tournament_id,
+                slug: em.slug,
+                game_id: em.game_id || '',
+                game_name: em.game,
+                title: em.name,
+                prize_pool_inr: em.prize_pool || 0,
+                entry_fee_inr: em.entry_fee || 0,
+                status: em.status,
+                starts_at: em.starts_at || '',
+                max_teams: em.registration_capacity,
+                registered_teams: 0,
+                format: em.format === 'battle_royale' ? 'Battle Royale' : 'Knockout',
+                is_solo: em.team_size === 1,
+                rules: [],
+                prizes: [],
+                schedule: [],
+              } as unknown as Tournament,
+              em,
+            ),
+          )
+        }
+      }
+      setTournaments(merged)
+    } catch {
+      setTournaments([])
+    } finally {
+      setLoadingList(false)
     }
   }, [])
 
-  // 2. Fetch specific tournament details when targetId is present
+  useEffect(() => {
+    setLoadingList(true)
+    loadListing()
+  }, [loadListing])
+
+  useTournamentLiveSync(null, loadListing, !targetId)
+
   useEffect(() => {
     if (!targetId) {
       setSelectedTournament(null)
@@ -171,13 +213,11 @@ export default function LiveTournament() {
     }
   }, [targetId])
 
-  // Filtered tournament listing
   const filteredList = useMemo(() => {
     return tournaments.filter((item) => {
       if (statusFilter !== 'ALL' && item.lifecycleStatus !== statusFilter) {
         return false
       }
-
       return true
     })
   }, [tournaments, statusFilter])
@@ -193,9 +233,6 @@ export default function LiveTournament() {
   return (
     <div className="min-h-[calc(100vh-160px)] bg-void pt-36 pb-20">
       <Container>
-        {/* ============================================================ */}
-        {/* DETAIL VIEW: Dedicated Tournament View                      */}
-        {/* ============================================================ */}
         {targetId ? (
           loadingDetail ? (
             <div className="border border-white/10 bg-surface/30 p-12 text-center space-y-4">
@@ -218,7 +255,7 @@ export default function LiveTournament() {
                 <button
                   type="button"
                   onClick={handleBackToList}
-                  className="border border-white/20 bg-surface px-4 py-2 font-mono text-xs uppercase hover:border-cyan hover:text-cyan transition-colors"
+                  className="border border-white/20 bg-surface px-4 py-2 font-mono text-xs uppercase hover:border-cyan hover:text-cyan transition-colors cursor-pointer"
                 >
                   ← Return to Live Tournaments Listing
                 </button>
@@ -232,11 +269,7 @@ export default function LiveTournament() {
             />
           )
         ) : (
-          /* ============================================================ */
-          /* LISTING VIEW: Tournament Directory by Status                */
-          /* ============================================================ */
           <div className="space-y-8">
-            {/* Page Header Block */}
             <div className="border-b border-white/10 pb-8">
               <div>
                 <h1 className="reveal-chars font-display text-[clamp(3.5rem,12vw,12rem)] font-black uppercase leading-[0.8] tracking-tight text-white text-balance break-words">
@@ -244,14 +277,15 @@ export default function LiveTournament() {
                 </h1>
               </div>
 
-              {/* Status Tabs Bar */}
+              {/* Status Filter Bar (No Game Filters or Search Bars) */}
               <div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-4">
                 <div className="flex flex-wrap gap-1">
                   {STATUS_FILTERS.map((st) => (
                     <button
                       key={st}
+                      type="button"
                       onClick={() => setStatusFilter(st)}
-                      className={`border px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors ${
+                      className={`border px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors cursor-pointer ${
                         statusFilter === st
                           ? 'border-cyan bg-cyan text-void font-bold'
                           : 'border-white/10 bg-surface/50 text-dim hover:text-ink hover:border-white/20'
@@ -264,7 +298,6 @@ export default function LiveTournament() {
               </div>
             </div>
 
-            {/* Tournaments Grid */}
             {loadingList ? (
               <div className="border border-white/10 bg-surface/30 p-12 text-center">
                 <Hud className="text-dim">LOADING TOURNAMENTS...</Hud>
@@ -277,7 +310,7 @@ export default function LiveTournament() {
                     <button
                       type="button"
                       onClick={() => setStatusFilter('ALL')}
-                      className="border border-white/20 bg-surface px-4 py-2 font-mono text-xs uppercase hover:border-cyan hover:text-cyan transition-colors"
+                      className="border border-white/20 bg-surface px-4 py-2 font-mono text-xs uppercase hover:border-cyan hover:text-cyan transition-colors cursor-pointer"
                     >
                       Reset Filters
                     </button>

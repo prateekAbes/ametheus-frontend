@@ -76,7 +76,7 @@ export function LiveTournamentCard({ tournament, onSelect }: LiveTournamentCardP
               </span>
             )}
 
-            {/* Competition Format Badge */}
+            {/* Competition Format Label */}
             <span
               className={`border px-2.5 py-1 font-mono text-[10px] uppercase font-bold tracking-wider backdrop-blur-sm ${
                 tournament.competitionFormat === 'BATTLE_ROYALE'
@@ -88,7 +88,7 @@ export function LiveTournamentCard({ tournament, onSelect }: LiveTournamentCardP
             </span>
           </div>
 
-          {/* Participant Format Bottom Pill */}
+          {/* Participant Format Bottom Label */}
           <div className="absolute bottom-2 left-3">
             <span className="border border-white/20 bg-void/90 px-2 py-0.5 font-mono text-[10px] uppercase text-ink/80 backdrop-blur-sm">
               {tournament.participantFormat === 'SOLO' ? 'Solo Contenders' : 'Team (Squad)'}
@@ -103,6 +103,12 @@ export function LiveTournamentCard({ tournament, onSelect }: LiveTournamentCardP
             <h3 className="mt-1 font-display text-xl font-black uppercase text-ink line-clamp-1 group-hover:text-cyan transition-colors">
               {tournament.title}
             </h3>
+            {tournament.currentlyChallenging?.summary && (
+              <p className="mt-1.5 font-mono text-[11px] text-cyan truncate">
+                {tournament.currentlyChallenging.status === 'Live' ? '● ' : ''}
+                {tournament.currentlyChallenging.summary}
+              </p>
+            )}
           </div>
 
           {/* Meta Specifications */}

@@ -13,6 +13,12 @@ export interface LiveTournamentItem extends NormalizedTournament {
   confirmedTeamsRaw?: number | null
   maxTeamsRaw?: number | null
   streamUrl?: string | null
+  currentlyChallenging?: {
+    match_id: string
+    label: string
+    status: string
+    summary: string
+  } | null
 }
 
 export interface BattleRoyaleScoreRecord {

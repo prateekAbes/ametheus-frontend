@@ -107,7 +107,7 @@ export function FinalResultsView({
             </h3>
           </div>
           {sortedStandings.length > 0 && (
-            <span className="font-mono text-xs text-ok border border-ok/30 bg-ok/10 px-3 py-1">
+            <span className="font-mono text-xs text-ok font-bold uppercase">
               ✓ Finalized
             </span>
           )}
@@ -166,7 +166,7 @@ export function FinalResultsView({
                           <span className="text-dim text-[10px] ml-1.5">[{row.participantTag}]</span>
                         )}
                         {isFirst && (
-                          <span className="ml-2 border border-ok/40 bg-ok/10 px-1.5 py-0.5 text-[9px] uppercase text-ok">
+                          <span className="ml-2 text-[10px] font-bold uppercase text-ok">
                             Champion
                           </span>
                         )}

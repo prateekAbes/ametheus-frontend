@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { Link, useNavigate, useLocation } from 'react-router'
 import { Container, Hud, Badge, Dot, Cta, SectionHead, Modal, Panel, Portal } from '../components/ui'
 import { RatingManager } from '../components/admin/RatingManager'
+import { TournamentControlConsole, type PrizePayoutPrefill } from '../components/admin/TournamentControlConsole'
 import { useAuthContext } from '../context/AuthContext'
 import {
   getAdminStats,
@@ -2545,7 +2546,27 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
 
         {/* TAB: LIVE TOURNAMENT */}
         {tab === 'LIVE TOURNAMENT' && (
-          <div className="mt-8 min-h-[350px]" />
+          <div className="mt-8">
+            <TournamentControlConsole
+              tournaments={tournaments}
+              games={games}
+              onReloadAdminData={loadData}
+              onIssuePrizePayout={(prefill: PrizePayoutPrefill) => {
+                setTab('PAYOUTS LEDGER')
+                setNewPayout({
+                  user_id: prefill.user_id,
+                  tournament_id: prefill.tournament_id || '',
+                  game_id: prefill.game_id || '',
+                  rank_or_placement: prefill.placement || '1st Place',
+                  team_name: prefill.team_name || '',
+                  amount_inr: prefill.amount_inr || 5000,
+                  destination: 'WALLET',
+                  upi_id: '',
+                })
+                openPayoutModal()
+              }}
+            />
+          </div>
         )}
 
         {/* TAB: RATING MANAGEMENT */}

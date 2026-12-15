@@ -1,54 +1,322 @@
-import { useState, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { BattleRoyaleRound } from './types'
+import {
+  fetchTournamentLeaderboards,
+  type EngineMatch,
+  type EngineRound,
+  type EngineStage,
+  type EngineStandingRow,
+} from '../../services/tournamentEngine'
 import { Hud, Dot } from '../ui'
 
 interface BattleRoyaleViewProps {
+  tournamentId?: string
   isSolo: boolean
   rounds?: BattleRoyaleRound[]
   tournamentStatus: string
   confirmedParticipants?: string[]
+  engineStages?: EngineStage[]
+  engineRounds?: EngineRound[]
+  engineMatches?: EngineMatch[]
+  onInspectMatch?: (match: EngineMatch) => void
 }
 
+type LeaderboardScope = 'overall' | 'round' | 'match'
+
 export function BattleRoyaleView({
+  tournamentId,
   isSolo,
   rounds = [],
   tournamentStatus,
   confirmedParticipants = [],
+  engineStages = [],
+  engineRounds = [],
+  engineMatches = [],
+  onInspectMatch,
 }: BattleRoyaleViewProps) {
-  // Identify current active/live round, completed rounds, and upcoming rounds
-  const currentRound = useMemo(() => {
+  const hasEngineData = Boolean(tournamentId && (engineRounds.length > 0 || engineMatches.length > 0))
+
+  const [scope, setScope] = useState<LeaderboardScope>('overall')
+  const [selectedRoundId, setSelectedRoundId] = useState<string>('')
+  const [selectedMatchId, setSelectedMatchId] = useState<string>('')
+  const [standings, setStandings] = useState<EngineStandingRow[]>([])
+  const [loadingBoard, setLoadingBoard] = useState(false)
+
+  // Keep valid default selections when rounds/matches arrive
+  useEffect(() => {
+    if (engineRounds.length > 0 && !selectedRoundId) {
+      setSelectedRoundId(engineRounds[0].round_id)
+    }
+  }, [engineRounds, selectedRoundId])
+
+  useEffect(() => {
+    if (engineMatches.length > 0 && !selectedMatchId) {
+      const liveFirst = engineMatches.find((m) => m.status === 'Live') || engineMatches[0]
+      setSelectedMatchId(liveFirst.match_id || liveFirst.id)
+    }
+  }, [engineMatches, selectedMatchId])
+
+  // Fetch scoped leaderboard from unified backend
+  useEffect(() => {
+    if (!hasEngineData || !tournamentId) return
+    let active = true
+    setLoadingBoard(true)
+    fetchTournamentLeaderboards(tournamentId, {
+      scope,
+      round_id: scope === 'round' ? selectedRoundId : undefined,
+      match_id: scope === 'match' ? selectedMatchId : undefined,
+    })
+      .then((res) => {
+        if (active) setStandings(Array.isArray(res.standings) ? res.standings : [])
+      })
+      .catch(() => {
+        if (active) setStandings([])
+      })
+      .finally(() => {
+        if (active) setLoadingBoard(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [hasEngineData, tournamentId, scope, selectedRoundId, selectedMatchId, engineMatches])
+
+  // Active live lobbies for Teams Alive strip
+  const activeLiveLobbies = useMemo(() => {
+    return engineMatches.filter((m) => m.status === 'Live')
+  }, [engineMatches])
+
+  const currentLeader = standings[0]
+
+  // Legacy fallback round helpers
+  const currentLegacyRound = useMemo(() => {
     return (
       rounds.find((r) => r.status === 'LIVE') ||
       (tournamentStatus === 'LIVE' && rounds.find((r) => r.status !== 'COMPLETED'))
     )
   }, [rounds, tournamentStatus])
 
-  const completedRounds = useMemo(() => {
-    return rounds.filter((r) => r.status === 'COMPLETED' || (r.results && r.results.length > 0))
-  }, [rounds])
-
-  const upcomingRounds = useMemo(() => {
-    return rounds.filter(
-      (r) =>
-        r.status === 'UPCOMING' &&
-        (!currentRound || r.id !== currentRound.id)
-    )
-  }, [rounds, currentRound])
-
-  // Selected completed round for inspection
-  const [selectedRoundId, setSelectedRoundId] = useState<string>(() => {
-    if (completedRounds.length > 0) {
-      return completedRounds[completedRounds.length - 1].id
-    }
-    return rounds[0]?.id || ''
-  })
-
-  const inspectedRound = useMemo(() => {
-    return rounds.find((r) => r.id === selectedRoundId) || completedRounds[0] || currentRound
-  }, [rounds, selectedRoundId, completedRounds, currentRound])
-
   const participantLabel = isSolo ? 'Solo Contenders' : 'Squads'
 
+  if (hasEngineData) {
+    return (
+      <div className="space-y-8">
+        {/* Live Lobby Telemetry Strip */}
+        {(activeLiveLobbies.length > 0 || currentLeader) && (
+          <section className="border border-white/10 bg-surface/60 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 font-mono text-xs">
+            <div className="flex flex-wrap items-center gap-4">
+              {activeLiveLobbies.map((m) => {
+                const alive = (m.participants || []).filter((p) => !p.is_eliminated).length
+                const total = (m.participants || []).length
+                return (
+                  <button
+                    key={m.match_id || m.id}
+                    type="button"
+                    onClick={() => onInspectMatch && onInspectMatch(m)}
+                    className="flex items-center gap-2 text-left hover:text-cyan transition-colors cursor-pointer"
+                  >
+                    <Dot c="bg-live" pulse />
+                    <span className="font-bold text-ink">{m.label}:</span>
+                    <span className="text-cyan font-bold">{alive}/{total} Teams Alive</span>
+                  </button>
+                )
+              })}
+            </div>
+
+            {currentLeader && (
+              <div className="text-dim">
+                Current Leader:{' '}
+                <strong className="text-ink">{currentLeader.team_name}</strong>{' '}
+                <span className="text-cyan font-bold">({currentLeader.total_points} pts)</span>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Scoped Leaderboard Switcher (Match / Round / Overall) */}
+        <section className="border border-white/10 bg-surface/40 p-5 sm:p-6 space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-white/10 pb-4">
+            <div className="space-y-1">
+              <h3 className="font-display text-xl sm:text-2xl font-black uppercase text-ink">
+                Battle Royale Standings
+              </h3>
+              <p className="font-mono text-xs text-dim">
+                Switch between single-lobby results, round aggregates, and overall tournament rankings.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+              {(['match', 'round', 'overall'] as LeaderboardScope[]).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setScope(s)}
+                  className={`border px-3.5 py-1.5 uppercase transition-colors cursor-pointer ${
+                    scope === s
+                      ? 'border-cyan bg-cyan text-void font-bold'
+                      : 'border-white/10 bg-surface text-dim hover:text-ink'
+                  }`}
+                >
+                  {s === 'match' ? 'Match Leaderboard' : s === 'round' ? 'Round Leaderboard' : 'Overall Standings'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Scope sub-selectors */}
+          {scope === 'round' && engineRounds.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+              <span className="text-dim uppercase">Select Round:</span>
+              <select
+                value={selectedRoundId}
+                onChange={(e) => setSelectedRoundId(e.target.value)}
+                className="border border-white/15 bg-void px-3 py-1.5 text-ink outline-none"
+              >
+                {engineRounds.map((r) => {
+                  const st = engineStages.find((s) => s.stage_id === r.stage_id)
+                  return (
+                    <option key={r.round_id} value={r.round_id}>
+                      {st ? `${st.name} — ` : ''}{r.name}
+                    </option>
+                  )
+                })}
+              </select>
+            </div>
+          )}
+
+          {scope === 'match' && engineMatches.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+              <span className="text-dim uppercase">Select Lobby:</span>
+              <select
+                value={selectedMatchId}
+                onChange={(e) => setSelectedMatchId(e.target.value)}
+                className="border border-white/15 bg-void px-3 py-1.5 text-ink outline-none"
+              >
+                {engineMatches.map((m) => (
+                  <option key={m.match_id || m.id} value={m.match_id || m.id}>
+                    {m.label} ({m.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {loadingBoard ? (
+            <div className="border border-white/10 bg-void/60 p-8 text-center font-mono text-xs text-dim">
+              CALCULATING OFFICIAL STANDINGS...
+            </div>
+          ) : standings.length === 0 ? (
+            <div className="border border-dashed border-white/10 bg-void/50 p-8 text-center font-mono text-xs text-dim">
+              No approved Battle Royale results recorded for this scope yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-white/10 bg-void">
+              <table className="w-full text-left font-mono text-xs">
+                <thead>
+                  <tr className="border-b border-white/10 bg-surface/50 uppercase text-dim text-[11px]">
+                    <th className="p-3.5 w-16">Rank</th>
+                    <th className="p-3.5">{isSolo ? 'Contender' : 'Squad'}</th>
+                    <th className="p-3.5 text-center">Matches</th>
+                    <th className="p-3.5 text-center">Eliminations</th>
+                    <th className="p-3.5 text-center">Placement Pts</th>
+                    <th className="p-3.5 text-center">Total Pts</th>
+                    <th className="p-3.5 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {standings.map((row) => {
+                    const qStatus = row.qualification_status
+                    return (
+                      <tr
+                        key={row.user_id}
+                        className={row.rank === 1 ? 'bg-cyan/5 hover:bg-cyan/10' : 'hover:bg-white/[0.02]'}
+                      >
+                        <td className="p-3.5 font-bold text-cyan">#{row.rank}</td>
+                        <td className="p-3.5">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`size-2 rounded-full shrink-0 ${
+                                row.is_eliminated ? 'bg-dim' : 'bg-ok'
+                              }`}
+                              title={row.is_eliminated ? 'Eliminated' : 'Active / Survived'}
+                            />
+                            <span className="font-display text-sm font-bold uppercase text-ink">
+                              {row.team_name}
+                            </span>
+                          </div>
+                          <div className="pl-4 text-[11px] text-dim">{row.username}</div>
+                        </td>
+                        <td className="p-3.5 text-center text-dim">{row.matches_played}</td>
+                        <td className="p-3.5 text-center text-ink">{row.total_eliminations}</td>
+                        <td className="p-3.5 text-center text-dim">{row.total_placement_points}</td>
+                        <td className="p-3.5 text-center font-display text-sm font-black text-cyan">
+                          {row.total_points}
+                        </td>
+                        <td className="p-3.5 text-right">
+                          <span
+                            className={`uppercase text-[11px] ${
+                              qStatus === 'champion' || qStatus === 'qualified'
+                                ? 'text-ok font-bold'
+                                : qStatus === 'eliminated' || row.is_eliminated
+                                ? 'text-live'
+                                : 'text-dim'
+                            }`}
+                          >
+                            {qStatus === 'champion'
+                              ? 'Champion'
+                              : qStatus === 'qualified'
+                              ? 'Qualified'
+                              : qStatus === 'eliminated' || row.is_eliminated
+                              ? 'Eliminated'
+                              : 'Active'}
+                          </span>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {/* Stages & Lobbies Directory */}
+        {engineStages.length > 0 && (
+          <section className="space-y-4">
+            <h4 className="font-display text-lg font-black uppercase text-ink">
+              Stages &amp; Lobby Allocations
+            </h4>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {engineMatches.map((m) => (
+                <button
+                  key={m.match_id || m.id}
+                  type="button"
+                  onClick={() => onInspectMatch && onInspectMatch(m)}
+                  className="text-left border border-white/10 bg-surface/40 p-4 space-y-2 hover:border-cyan/40 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center justify-between font-mono text-xs">
+                    <span className="font-bold text-cyan">{m.label}</span>
+                    <span
+                      className={`uppercase text-[11px] ${
+                        m.status === 'Live' ? 'text-live font-bold' : m.status === 'Approved' ? 'text-ok font-bold' : 'text-dim'
+                      }`}
+                    >
+                      {m.status}
+                    </span>
+                  </div>
+                  <div className="font-mono text-xs text-dim">
+                    {m.participants?.length || 0} {participantLabel} assigned
+                    {m.map_name ? ` · Map: ${m.map_name}` : ''}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+    )
+  }
+
+  // Legacy fallback Battle Royale rendering (without hardcoded mocks)
   return (
     <div className="space-y-8">
       {rounds.length === 0 ? (
@@ -59,229 +327,26 @@ export function BattleRoyaleView({
           </p>
         </div>
       ) : (
-        <>
-
-      {/* 1. CURRENT ROUND SECTION */}
-      {currentRound && (
-        <section className="border-2 border-live/50 bg-surface/60 p-5 sm:p-6 shadow-[0_0_20px_rgba(255,59,48,0.1)]">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
-            <div className="flex items-center gap-2.5">
-              <Dot c="bg-live" pulse />
-              <div>
-                <span className="font-mono text-[10px] uppercase tracking-widest text-live font-bold">
-                  ACTIVE ROUND IN PROGRESS
-                </span>
-                <h3 className="font-display text-xl sm:text-2xl font-black uppercase text-ink">
-                  {currentRound.name || `Round ${currentRound.roundNumber}`}
-                </h3>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3 font-mono text-xs">
-              {currentRound.mapName && (
-                <span className="border border-white/15 bg-white/5 px-2.5 py-1 text-ink">
-                  🗺️ Map: {currentRound.mapName}
-                </span>
-              )}
-              {currentRound.scheduledTime && (
-                <span className="text-dim">
-                  Started: {currentRound.scheduledTime}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Current Round Participants */}
-          <div className="mt-4">
-            <p className="font-mono text-xs uppercase text-dim tracking-wider mb-2">
-              Lobby Contenders ({currentRound.participants?.length || confirmedParticipants.length} {participantLabel}):
-            </p>
-
-            {(currentRound.participants && currentRound.participants.length > 0) || confirmedParticipants.length > 0 ? (
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 max-h-56 overflow-y-auto no-scrollbar">
-                {currentRound.participants && currentRound.participants.length > 0 ? (
-                  currentRound.participants.map((p, idx) => (
-                    <div
-                      key={p.id || idx}
-                      className="border border-cyan/30 bg-cyan/5 px-3 py-2 font-mono text-xs truncate"
-                    >
-                      <span className="text-dim mr-1">#{idx + 1}</span>
-                      <span className="font-bold text-ink truncate">{p.name}</span>
-                      {p.tag && <span className="text-cyan text-[10px] block truncate">[{p.tag}]</span>}
-                    </div>
-                  ))
-                ) : (
-                  confirmedParticipants.map((name, idx) => (
-                    <div
-                      key={idx}
-                      className="border border-cyan/30 bg-cyan/5 px-3 py-2 font-mono text-xs truncate"
-                    >
-                      <span className="text-dim mr-1">#{idx + 1}</span>
-                      <span className="font-bold text-ink truncate">{name}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-            ) : (
-              <p className="font-mono text-xs text-dim italic">
-                Active lobby roster is being synchronized by the match referee.
-              </p>
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* 2. COMPLETED ROUNDS & ROUND HISTORY */}
-      <section className="border border-white/10 bg-surface/40 p-5 sm:p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-4">
-          <div>
-            <Hud className="text-ok">COMPLETED ROUNDS & HISTORICAL RESULTS</Hud>
-            <h3 className="mt-1 font-display text-xl font-black uppercase text-ink">
-              Round Scorecards & Standings
-            </h3>
-            <p className="text-xs text-dim font-mono">
-              Inspect historical participant scores, eliminations, and placement points from each concluded round.
-            </p>
-          </div>
-
-          {/* Round Selector Tabs */}
-          {completedRounds.length > 1 && (
-            <div className="flex flex-wrap gap-1.5 font-mono text-xs">
-              {completedRounds.map((r) => (
-                <button
-                  key={r.id}
-                  onClick={() => setSelectedRoundId(r.id)}
-                  className={`border px-3 py-1.5 uppercase transition-colors ${
-                    inspectedRound?.id === r.id
-                      ? 'border-cyan bg-cyan text-void font-bold'
-                      : 'border-white/10 bg-surface text-dim hover:text-ink'
-                  }`}
-                >
-                  {r.name || `Round ${r.roundNumber}`}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Selected Round Scoreboard Table */}
-        {inspectedRound && inspectedRound.results && inspectedRound.results.length > 0 ? (
-          <div>
-            <div className="flex items-center justify-between font-mono text-xs text-dim mb-2">
-              <span className="font-bold text-ink">{inspectedRound.name || `Round ${inspectedRound.roundNumber}`} Standings</span>
-              {inspectedRound.mapName && <span>Map: {inspectedRound.mapName}</span>}
-            </div>
-
-            <div className="overflow-x-auto border border-white/10 bg-void">
-              <table className="w-full text-left font-mono text-xs">
-                <thead className="border-b border-white/10 bg-white/5 uppercase text-dim text-[11px]">
-                  <tr>
-                    <th className="p-3 w-16">Rank</th>
-                    <th className="p-3">{isSolo ? 'Contender' : 'Squad'}</th>
-                    <th className="p-3 text-center">Kills</th>
-                    <th className="p-3 text-center">Placement Pts</th>
-                    <th className="p-3 text-right">Total Pts</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {inspectedRound.results.map((rec, rIdx) => (
-                    <tr
-                      key={rec.participantId || rIdx}
-                      className={rec.rank === 1 ? 'bg-cyan/10' : 'hover:bg-white/[0.02]'}
-                    >
-                      <td className="p-3 font-bold text-cyan">
-                        {rec.rank === 1 ? '🥇 #1' : `#${rec.rank}`}
-                      </td>
-                      <td className="p-3">
-                        <span className="font-display font-bold uppercase text-ink">
-                          {rec.participantName}
-                        </span>
-                        {rec.participantTag && (
-                          <span className="text-dim text-[10px] ml-1.5">[{rec.participantTag}]</span>
-                        )}
-                        {rec.rank === 1 && (
-                          <span className="ml-2 border border-ok/40 bg-ok/10 px-1.5 py-0.5 text-[9px] uppercase text-ok">
-                            Winner
-                          </span>
-                        )}
-                      </td>
-                      <td className="p-3 text-center text-dim">{rec.kills ?? 0}</td>
-                      <td className="p-3 text-center text-dim">{rec.placementPoints ?? 0}</td>
-                      <td className="p-3 text-right font-display font-black text-cyan text-sm">
-                        {rec.totalPoints ?? (rec.kills ?? 0) + (rec.placementPoints ?? 0)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        ) : (
-          <div className="border border-dashed border-white/10 bg-void/50 p-6 text-center">
-            <p className="font-mono text-xs text-dim">
-              {completedRounds.length === 0
-                ? 'No completed rounds have been finalized yet. Results will appear here once each round concludes and scores are verified by the arbiters.'
-                : 'Select a round above to view recorded round scores.'}
-            </p>
-          </div>
-        )}
-      </section>
-
-      {/* 3. UPCOMING ROUNDS SECTION */}
-      {upcomingRounds.length > 0 && (
-        <section className="border border-white/10 bg-surface/30 p-5 sm:p-6 space-y-4">
-          <div className="border-b border-white/10 pb-3">
-            <Hud className="text-cyan">UPCOMING SCHEDULED ROUNDS</Hud>
-            <h3 className="mt-1 font-display text-xl font-black uppercase text-ink">
-              Subsequent Lobbies & Fixtures
-            </h3>
-            <p className="text-xs text-dim font-mono">
-              Upcoming rounds scheduled for this Battle Royale tournament. Participants are confirmed once round qualifications conclude.
-            </p>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3">
-            {upcomingRounds.map((upRound) => (
-              <div
-                key={upRound.id}
-                className="border border-white/10 bg-void p-4 space-y-2.5 font-mono text-xs"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-cyan text-sm uppercase">
-                    {upRound.name || `Round ${upRound.roundNumber}`}
+        currentLegacyRound && (
+          <section className="border border-white/15 bg-surface/60 p-5 sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+              <div className="flex items-center gap-2.5">
+                <Dot c="bg-live" pulse />
+                <div>
+                  <span className="font-mono text-[10px] uppercase tracking-widest text-live font-bold">
+                    ACTIVE ROUND IN PROGRESS
                   </span>
-                  <span className="border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-dim">
-                    SCHEDULED
-                  </span>
-                </div>
-
-                <div className="text-dim space-y-1">
-                  {upRound.scheduledTime && (
-                    <p>🕒 Kickoff: <span className="text-ink">{upRound.scheduledTime}</span></p>
-                  )}
-                  {upRound.mapName && (
-                    <p>🗺️ Map: <span className="text-ink">{upRound.mapName}</span></p>
-                  )}
-                </div>
-
-                <div className="border-t border-white/5 pt-2 text-[11px]">
-                  {upRound.participants && upRound.participants.length > 0 ? (
-                    <p className="text-ink">
-                      Confirmed: {upRound.participants.length} {participantLabel}
-                    </p>
-                  ) : (
-                    <p className="text-dim italic">
-                      Qualifiers determined from previous round
-                    </p>
-                  )}
+                  <h3 className="font-display text-xl sm:text-2xl font-black uppercase text-ink">
+                    {currentLegacyRound.name || `Round ${currentLegacyRound.roundNumber}`}
+                  </h3>
                 </div>
               </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-        </>
+              <span className="font-mono text-xs text-dim">
+                {currentLegacyRound.participants?.length || confirmedParticipants.length} {participantLabel}
+              </span>
+            </div>
+          </section>
+        )
       )}
     </div>
   )

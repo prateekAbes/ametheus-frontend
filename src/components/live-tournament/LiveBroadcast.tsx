@@ -1,10 +1,13 @@
 import { useMemo } from 'react'
 import { Hud, Dot } from '../ui'
+import type { EngineMatch } from '../../services/tournamentEngine'
 
 interface LiveBroadcastProps {
   streamUrl?: string | null
   title?: string
   isLive?: boolean
+  featuredMatch?: EngineMatch | null
+  isBattleRoyale?: boolean
 }
 
 /**
@@ -19,10 +22,6 @@ export function getEmbedStreamUrl(rawUrl?: string | null): string | null {
 
   try {
     // 1. YouTube Live or Watch URL
-    // Examples: https://www.youtube.com/watch?v=VIDEO_ID
-    //           https://youtu.be/VIDEO_ID
-    //           https://www.youtube.com/live/VIDEO_ID
-    //           https://www.youtube.com/embed/VIDEO_ID
     const ytMatch = trimmed.match(
       /(?:youtube\.com\/(?:watch\?v=|live\/|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/
     )
@@ -31,15 +30,14 @@ export function getEmbedStreamUrl(rawUrl?: string | null): string | null {
     }
 
     // 2. Twitch Stream
-    // Example: https://www.twitch.tv/CHANNEL_NAME
     const twitchMatch = trimmed.match(/twitch\.tv\/([a-zA-Z0-9_]{3,25})/)
     if (twitchMatch && twitchMatch[1]) {
       const hostname = typeof window !== 'undefined' ? window.location.hostname : 'localhost'
       return `https://player.twitch.tv/?channel=${twitchMatch[1]}&parent=${hostname}&autoplay=false`
     }
 
-    // 3. Direct embed iframe URL (must be valid HTTPS)
-    if (trimmed.startsWith('https://')) {
+    // 3. Direct embed iframe URL (must be valid HTTPS from YouTube/Twitch)
+    if (trimmed.startsWith('https://player.twitch.tv/') || trimmed.startsWith('https://www.youtube-nocookie.com/')) {
       return trimmed
     }
   } catch {
@@ -49,46 +47,90 @@ export function getEmbedStreamUrl(rawUrl?: string | null): string | null {
   return null
 }
 
-export function LiveBroadcast({ streamUrl, title, isLive }: LiveBroadcastProps) {
+export function LiveBroadcast({
+  streamUrl,
+  title,
+  isLive,
+  featuredMatch,
+  isBattleRoyale,
+}: LiveBroadcastProps) {
   const embedUrl = useMemo(() => getEmbedStreamUrl(streamUrl), [streamUrl])
 
-  // If no broadcast is configured, NEVER render a broken or fabricated player
-  if (!embedUrl) {
+  if (!embedUrl && !featuredMatch) {
     return null
   }
 
+  const slotA = featuredMatch?.participants?.find((p) => String(p.slot) === 'slot_a') || featuredMatch?.participants?.[0]
+  const slotB = featuredMatch?.participants?.find((p) => String(p.slot) === 'slot_b') || featuredMatch?.participants?.[1]
+  const teamsAlive = featuredMatch?.participants?.filter((p) => !p.is_eliminated).length ?? 0
+  const totalTeams = featuredMatch?.participants?.length ?? 0
+
   return (
-    <section className="border border-white/10 bg-surface/50 p-4 sm:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
-        <div className="flex items-center gap-2.5">
-          {isLive ? (
-            <>
-              <Dot c="bg-live" pulse />
-              <Hud className="text-live font-bold">LIVE STREAM</Hud>
-            </>
-          ) : (
-            <>
-              <Dot c="bg-cyan" />
-              <Hud className="text-cyan">BROADCAST</Hud>
-            </>
-          )}
-          {title && (
-            <span className="hidden font-mono text-xs text-dim sm:inline truncate max-w-md">
-              — {title}
+    <section className="border border-white/10 bg-surface/50 p-4 sm:p-6 space-y-4">
+      {embedUrl && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+            <div className="flex items-center gap-2.5">
+              {isLive ? (
+                <>
+                  <Dot c="bg-live" pulse />
+                  <Hud className="text-live font-bold">LIVE STREAM</Hud>
+                </>
+              ) : (
+                <>
+                  <Dot c="bg-cyan" />
+                  <Hud className="text-cyan">BROADCAST</Hud>
+                </>
+              )}
+              {title && (
+                <span className="hidden font-mono text-xs text-dim sm:inline truncate max-w-md">
+                  — {title}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="relative aspect-video w-full overflow-hidden border border-white/10 bg-void">
+            <iframe
+              src={embedUrl}
+              title={title || 'Tournament Live Broadcast'}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              allowFullScreen
+              className="absolute inset-0 size-full border-0"
+            />
+          </div>
+        </>
+      )}
+
+      {featuredMatch && (
+        <div className="flex flex-wrap items-center justify-between gap-4 border border-white/10 bg-void/90 px-4 py-3 font-mono text-xs">
+          <div className="flex items-center gap-3">
+            {featuredMatch.status === 'Live' && <Dot c="bg-live" pulse />}
+            <span className="text-dim uppercase">Currently Challenging:</span>
+            <span className="font-bold text-cyan">{featuredMatch.label}</span>
+            <span className={`uppercase ${featuredMatch.status === 'Live' ? 'text-live font-bold' : 'text-dim'}`}>
+              {featuredMatch.status}
             </span>
+          </div>
+
+          {isBattleRoyale ? (
+            <div className="flex items-center gap-4 text-ink">
+              <span>
+                Teams Alive: <strong className="text-cyan">{teamsAlive}</strong> / {totalTeams}
+              </span>
+              {featuredMatch.map_name && <span className="text-dim">Map: {featuredMatch.map_name}</span>}
+            </div>
+          ) : (
+            <div className="flex items-center gap-3 text-ink font-display text-base uppercase">
+              <span className="font-bold">{slotA?.team_name || 'TBD'}</span>
+              <span className="font-mono text-sm font-black text-cyan px-2">
+                {featuredMatch.score_a ?? 0} : {featuredMatch.score_b ?? 0}
+              </span>
+              <span className="font-bold">{slotB?.team_name || 'TBD'}</span>
+            </div>
           )}
         </div>
-      </div>
-
-      <div className="relative mt-4 aspect-video w-full overflow-hidden border border-white/10 bg-void">
-        <iframe
-          src={embedUrl}
-          title={title || 'Tournament Live Broadcast'}
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-          allowFullScreen
-          className="absolute inset-0 size-full border-0"
-        />
-      </div>
+      )}
     </section>
   )
 }

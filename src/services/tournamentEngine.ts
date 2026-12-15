@@ -1,0 +1,510 @@
+import { apiClient, API_BASE_URL } from './apiClient'
+
+export type EngineTournamentFormat = 'elimination' | 'battle_royale'
+
+export type EngineTournamentStatus =
+  | 'draft'
+  | 'registration_open'
+  | 'registration_closed'
+  | 'live'
+  | 'frozen'
+  | 'completed'
+  | 'cancelled'
+
+export type EngineMatchStatus =
+  | 'Draft'
+  | 'Scheduled'
+  | 'Check-in'
+  | 'Ready'
+  | 'Live'
+  | 'Completed'
+  | 'Result Submitted'
+  | 'Pending Approval'
+  | 'Approved'
+  | 'Disputed'
+  | 'Cancelled'
+  | 'Postponed'
+
+export interface EngineStageConfig {
+  name: string
+  order_index: number
+  stage_type: string
+  rounds_count: number
+  matches_per_round: number
+  qualification_cutoff?: number | null
+  lobby_capacity?: number | null
+  allocation_strategy: string
+}
+
+export interface EngineFormatConfig {
+  // Elimination
+  seeding_mode?: 'seeded' | 'random' | string
+  best_of?: 1 | 3 | number
+  third_place_match?: boolean
+  // Battle Royale
+  lobby_capacity?: number
+  matches_per_round?: number
+  rounds_count?: number
+  points_table?: Record<string, number>
+  points_per_kill?: number
+  tiebreakers?: string[]
+  allocation_strategy?: 'random' | 'balanced' | 'seeded' | string
+  stage_cutoffs?: number[]
+  stages?: EngineStageConfig[]
+}
+
+export interface EngineBroadcast {
+  stream_url?: string | null
+  is_live: boolean
+  overlay_enabled: boolean
+  featured_match_id?: string | null
+}
+
+export interface EngineChampion {
+  user_id?: string
+  team_name?: string
+  username?: string
+  participant_id?: string
+  team_id?: string
+  name?: string
+  id?: string
+}
+
+export interface EngineStage {
+  stage_id: string
+  id: string
+  tournament_id: string
+  name: string
+  order_index: number
+  stage_type: string
+  status: string
+  qualification_cutoff?: number | null
+  lobby_capacity?: number | null
+  rounds_count?: number
+  matches_per_round?: number
+  allocation_strategy: string
+}
+
+export interface EngineRound {
+  round_id: string
+  id: string
+  tournament_id: string
+  stage_id: string
+  name: string
+  round_number: number
+  matches_required: number
+  status: string
+}
+
+export interface EngineParticipant {
+  participant_id: string
+  id: string
+  tournament_id: string
+  stage_id: string
+  round_id: string
+  match_id: string
+  slot: string | number
+  user_id: string
+  roster_user_ids: string[]
+  team_id?: string | null
+  team_name: string
+  username: string
+  seed?: number | null
+  checked_in: boolean
+  checked_in_at?: string | null
+  alive_count?: number | null
+  is_eliminated: boolean
+  qualification_status?: string | null
+  placement?: number | null
+  eliminations: number
+  placement_points: number
+  kill_points: number
+  bonus_points: number
+  total_points: number
+  result_status: string
+}
+
+export interface EngineMatch {
+  match_id: string
+  id: string
+  tournament_id: string
+  stage_id: string
+  round_id: string
+  match_number: number
+  label: string
+  scheduled_at?: string | null
+  status: EngineMatchStatus | string
+  map_name?: string | null
+  game_mode?: string | null
+  instructions?: string | null
+  evidence_urls: string[]
+  is_bye: boolean
+  is_third_place?: boolean
+  best_of?: number
+  lobby_capacity?: number | null
+  next_match_id?: string | null
+  next_slot?: 'slot_a' | 'slot_b' | null
+  third_place_match_id?: string | null
+  third_place_slot?: 'slot_a' | 'slot_b' | null
+  winner_participant_id?: string | null
+  score_a?: number | null
+  score_b?: number | null
+  live_score?: Record<string, any>
+  pending_result?: Record<string, any> | null
+  approved_result_version?: number
+  approved_at?: string | null
+  updated_at?: string | null
+  participants: EngineParticipant[]
+  // Only populated on admin or authorized participant /my-matches endpoints
+  room_credentials?: { room_id?: string | null; room_password?: string | null } | null
+  credentials_visible?: boolean
+  my_participant?: EngineParticipant | null
+  admin_notes?: string | null
+}
+
+export interface EngineTournamentSummary {
+  tournament_id: string
+  id: string
+  slug: string
+  name: string
+  title: string
+  game: string
+  game_id?: string
+  format: EngineTournamentFormat
+  status: EngineTournamentStatus
+  registration_capacity: number
+  team_size: number
+  registration_deadline?: string | null
+  starts_at?: string | null
+  entry_fee?: number
+  prize_pool?: number
+  prize_distribution?: Array<Record<string, any>>
+  rules?: any[]
+  schedule?: any[]
+  format_config: EngineFormatConfig
+  broadcast: EngineBroadcast
+  champion?: EngineChampion | null
+  final_results?: Array<Record<string, any>>
+  featured_match?: EngineMatch | null
+  currently_challenging?: {
+    match_id: string
+    label: string
+    status: string
+    summary: string
+    score_a?: number | null
+    score_b?: number | null
+    slot_a?: string | null
+    slot_b?: string | null
+    teams_alive?: number
+    total_teams?: number
+  } | null
+}
+
+export interface EngineStructureResponse {
+  tournament: EngineTournamentSummary
+  stages: EngineStage[]
+  rounds: EngineRound[]
+  matches: EngineMatch[]
+}
+
+export interface EngineStandingRow {
+  rank: number
+  participant_id?: string
+  team_id?: string | null
+  user_id: string
+  team_name: string
+  username: string
+  roster_user_ids?: string[]
+  seed?: number | null
+  matches_played: number
+  wins: number
+  total_eliminations: number
+  total_placement_points: number
+  total_kill_points: number
+  total_bonus_points: number
+  total_points: number
+  best_placement?: number | null
+  latest_placement?: number | null
+  alive_count?: number | null
+  is_eliminated: boolean
+  qualification_status?: string | null
+  result_status?: string | null
+}
+
+export interface EngineLeaderboardResponse {
+  tournament_id: string
+  format: EngineTournamentFormat
+  scope: 'match' | 'round' | 'overall'
+  match_id?: string | null
+  round_id?: string | null
+  stage_id?: string | null
+  approved_matches_count?: number
+  matches_count?: number
+  champion?: EngineChampion | null
+  standings: EngineStandingRow[]
+}
+
+export interface EngineAuditLogEntry {
+  audit_id: string
+  id: string
+  tournament_id: string
+  stage_id?: string | null
+  round_id?: string | null
+  match_id?: string | null
+  action: string
+  actor_admin_id: string
+  timestamp: string
+  previous_value?: any
+  new_value?: any
+  reason?: string | null
+}
+
+export function getTournamentWebSocketUrl(): string {
+  const wsBase = API_BASE_URL.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:')
+  return `${wsBase}/ws/ticker`
+}
+
+// Public Endpoints
+export async function fetchLiveTournamentsEngine(includeDrafts = false): Promise<EngineTournamentSummary[]> {
+  const q = includeDrafts ? '?include_drafts=true' : ''
+  const res = await apiClient<{ tournaments: EngineTournamentSummary[] }>(`/tournaments/live${q}`)
+  return Array.isArray(res?.tournaments) ? res.tournaments : []
+}
+
+export async function fetchTournamentStructureEngine(tournamentId: string): Promise<EngineStructureResponse> {
+  return apiClient<EngineStructureResponse>(`/tournaments/${encodeURIComponent(tournamentId)}/structure`)
+}
+
+export async function fetchTournamentLeaderboards(
+  tournamentId: string,
+  params: {
+    scope: 'match' | 'round' | 'overall'
+    match_id?: string
+    round_id?: string
+    stage_id?: string
+  },
+): Promise<EngineLeaderboardResponse> {
+  const sp = new URLSearchParams({ scope: params.scope })
+  if (params.match_id) sp.set('match_id', params.match_id)
+  if (params.round_id) sp.set('round_id', params.round_id)
+  if (params.stage_id) sp.set('stage_id', params.stage_id)
+  return apiClient<EngineLeaderboardResponse>(
+    `/tournaments/${encodeURIComponent(tournamentId)}/leaderboards?${sp.toString()}`,
+  )
+}
+
+export async function fetchPublicMatchDetail(
+  tournamentId: string,
+  matchId: string,
+): Promise<EngineMatch> {
+  return apiClient<EngineMatch>(
+    `/tournaments/${encodeURIComponent(tournamentId)}/matches/${encodeURIComponent(matchId)}`,
+  )
+}
+
+// Authenticated Participant Endpoints
+export async function fetchMyTournamentMatches(
+  tournamentId: string,
+): Promise<{ tournament_id: string; matches: EngineMatch[] }> {
+  return apiClient<{ tournament_id: string; matches: EngineMatch[] }>(
+    `/tournaments/${encodeURIComponent(tournamentId)}/my-matches`,
+  )
+}
+
+export async function checkInMatchEngine(
+  tournamentId: string,
+  matchId: string,
+): Promise<{ status: string; participant: EngineParticipant }> {
+  return apiClient<{ status: string; participant: EngineParticipant }>(
+    `/tournaments/${encodeURIComponent(tournamentId)}/matches/${encodeURIComponent(matchId)}/check-in`,
+    { method: 'POST' },
+  )
+}
+
+// Admin Competition Management Endpoints
+export async function createEngineTournament(payload: {
+  name: string
+  game: string
+  game_id?: string
+  format: EngineTournamentFormat
+  registration_capacity: number
+  team_size: number
+  registration_deadline?: string
+  entry_fee?: number
+  prize_pool?: number
+  prize_distribution?: Array<Record<string, any>>
+  rules?: any[]
+  schedule?: any[]
+  status?: EngineTournamentStatus
+  format_config: EngineFormatConfig
+  description?: string
+}): Promise<EngineTournamentSummary> {
+  return apiClient<EngineTournamentSummary>('/admin/tournaments', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updateEngineTournament(
+  tournamentId: string,
+  payload: Record<string, any>,
+): Promise<EngineTournamentSummary> {
+  return apiClient<EngineTournamentSummary>(`/admin/tournaments/${encodeURIComponent(tournamentId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function generateEngineStructure(
+  tournamentId: string,
+  options: { preview?: boolean; random_seed?: number } = {},
+): Promise<any> {
+  return apiClient(`/admin/tournaments/${encodeURIComponent(tournamentId)}/generate-structure`, {
+    method: 'POST',
+    body: JSON.stringify(options),
+  })
+}
+
+export async function listAdminEngineMatches(
+  tournamentId: string,
+): Promise<{ tournament_id: string; matches: EngineMatch[] }> {
+  return apiClient<{ tournament_id: string; matches: EngineMatch[] }>(
+    `/admin/tournaments/${encodeURIComponent(tournamentId)}/matches`,
+  )
+}
+
+export async function updateEngineAssignments(
+  tournamentId: string,
+  matchId: string,
+  payload: { assignments: Array<Record<string, any>>; reason?: string },
+): Promise<any> {
+  return apiClient(
+    `/admin/tournaments/${encodeURIComponent(tournamentId)}/matches/${encodeURIComponent(matchId)}/assignments`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function transitionEngineMatchStatus(
+  tournamentId: string,
+  matchId: string,
+  payload: {
+    status: EngineMatchStatus | string
+    room_credentials?: { room_id?: string; room_password?: string }
+    scheduled_at?: string
+    map_name?: string
+    instructions?: string
+    featured_match?: boolean
+    reason?: string
+  },
+): Promise<EngineMatch> {
+  return apiClient<EngineMatch>(
+    `/admin/tournaments/${encodeURIComponent(tournamentId)}/matches/${encodeURIComponent(matchId)}/status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function updateEngineLiveTelemetry(
+  tournamentId: string,
+  matchId: string,
+  payload: {
+    participant_updates?: Array<{
+      participant_id?: string
+      user_id?: string
+      alive_count?: number
+      is_eliminated?: boolean
+      eliminations?: number
+    }>
+    score_a?: number
+    score_b?: number
+    live_score?: Record<string, any>
+  },
+): Promise<any> {
+  return apiClient(
+    `/admin/tournaments/${encodeURIComponent(tournamentId)}/matches/${encodeURIComponent(matchId)}/live-telemetry`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function submitEngineMatchResult(
+  tournamentId: string,
+  matchId: string,
+  payload: Record<string, any>,
+): Promise<EngineMatch> {
+  return apiClient<EngineMatch>(
+    `/admin/tournaments/${encodeURIComponent(tournamentId)}/matches/${encodeURIComponent(matchId)}/submit-result`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function approveEngineMatchResult(
+  tournamentId: string,
+  matchId: string,
+  approvalIdempotencyKey?: string,
+): Promise<any> {
+  return apiClient(
+    `/admin/tournaments/${encodeURIComponent(tournamentId)}/matches/${encodeURIComponent(matchId)}/approve-result`,
+    {
+      method: 'POST',
+      headers: approvalIdempotencyKey ? { 'Idempotency-Key': approvalIdempotencyKey } : undefined,
+      body: JSON.stringify({ approval_idempotency_key: approvalIdempotencyKey }),
+    },
+  )
+}
+
+export async function overrideEngineMatchResult(
+  tournamentId: string,
+  matchId: string,
+  payload: {
+    reason: string
+    winner_participant_id?: string
+    winner_user_id?: string
+    score_a?: number
+    score_b?: number
+    resolution_type?: string
+    results?: Array<Record<string, any>>
+    force_recalculate?: boolean
+  },
+): Promise<any> {
+  return apiClient(
+    `/admin/tournaments/${encodeURIComponent(tournamentId)}/matches/${encodeURIComponent(matchId)}/override`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function updateEngineBroadcast(
+  tournamentId: string,
+  payload: Partial<EngineBroadcast>,
+): Promise<{ status: string; tournament_id: string; broadcast: EngineBroadcast }> {
+  return apiClient(
+    `/admin/tournaments/${encodeURIComponent(tournamentId)}/broadcast`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function fetchEngineAuditLogs(
+  tournamentId: string,
+  limit = 100,
+): Promise<EngineAuditLogEntry[]> {
+  const res = await apiClient<{ tournament_id: string; audit_logs: EngineAuditLogEntry[] }>(
+    `/admin/tournaments/${encodeURIComponent(tournamentId)}/audit-logs?limit=${limit}`,
+  )
+  return Array.isArray(res?.audit_logs) ? res.audit_logs : []
+}
