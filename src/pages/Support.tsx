@@ -8,6 +8,8 @@ import {
   replyAsUserToSupportTicket,
   uploadSupportAttachment,
   getSupportWebSocketUrl,
+  getAttachmentStatusInfo,
+  getThreadAttachmentsSignature,
   openSupportAttachmentOnDemand,
   formatAttachmentSize,
   getAttachmentTypeLabel,
@@ -247,8 +249,10 @@ export default function Support() {
           const prevLastId = prevMsgs.length ? prevMsgs[prevMsgs.length - 1]?.id : null
           const freshLastId = freshMsgs.length ? freshMsgs[freshMsgs.length - 1]?.id : null
           const hasMessageChanges = prevMsgs.length !== freshMsgs.length || prevLastId !== freshLastId
+          const prevAttSig = getThreadAttachmentsSignature(prevMsgs)
+          const freshAttSig = getThreadAttachmentsSignature(freshMsgs)
 
-          if (!hasMessageChanges && prev.status === fresh.status && prev.updated_at === fresh.updated_at) {
+          if (!hasMessageChanges && prevAttSig === freshAttSig && prev.status === fresh.status && prev.updated_at === fresh.updated_at) {
             return prev
           }
           if (hasMessageChanges && isNearBottom) {
@@ -769,21 +773,44 @@ export default function Support() {
                   {m.attachments && m.attachments.length > 0 && (
                     <div className="pt-2 border-t border-white/10 space-y-1.5">
                       <span className="text-[10px] text-dim uppercase block">Attachments</span>
-                      <div className="flex flex-wrap gap-2">
+                      <div className="flex flex-col gap-1.5">
                         {m.attachments.map((att, attIdx) => {
                           const attKey = att.id || att.filename || String(attIdx)
                           const isOpening = openingAttachmentId === attKey
+                          const statusInfo = getAttachmentStatusInfo(att.scan_status)
+                          const metaText = `${getAttachmentTypeLabel(att.detected_mime || att.content_type, att.filename)} · ${formatAttachmentSize(att.size_bytes || att.size)}`
+
+                          if (!statusInfo.canOpen) {
+                            return (
+                              <div
+                                key={attKey}
+                                className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white/5 px-2.5 py-1.5 border border-white/10"
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <span className="truncate font-semibold text-ink">{att.filename}</span>
+                                  <span className="shrink-0 text-[10px] text-dim">{metaText}</span>
+                                </span>
+                                <span className={`shrink-0 text-[10px] uppercase px-2 py-0.5 border ${statusInfo.badgeClass}`}>
+                                  {statusInfo.label}
+                                </span>
+                              </div>
+                            )
+                          }
+
                           return (
                             <button
                               key={attKey}
                               type="button"
                               disabled={isOpening}
                               onClick={() => handleOpenAttachment(att)}
-                              className="inline-flex items-center gap-2 text-[11px] text-cyan hover:bg-cyan/20 bg-cyan/10 px-2.5 py-1 border border-cyan/25 cursor-pointer disabled:opacity-50"
+                              className="flex flex-wrap items-center justify-between gap-2 text-left text-[11px] bg-cyan/10 hover:bg-cyan/20 px-2.5 py-1.5 border border-cyan/25 cursor-pointer disabled:opacity-50"
                             >
-                              <span>{att.filename}</span>
-                              <span className="text-[10px] text-dim">
-                                {getAttachmentTypeLabel(att.content_type, att.filename)} · {formatAttachmentSize(att.size)}
+                              <span className="flex items-center gap-2 min-w-0">
+                                <span className="truncate font-semibold text-ink">{att.filename}</span>
+                                <span className="shrink-0 text-[10px] text-dim">{metaText}</span>
+                              </span>
+                              <span className="shrink-0 text-[10px] font-bold uppercase text-cyan">
+                                {isOpening ? 'Loading...' : statusInfo.label}
                               </span>
                             </button>
                           )

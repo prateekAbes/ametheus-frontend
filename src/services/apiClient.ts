@@ -3,7 +3,7 @@
  */
 
 function resolveApiBaseUrl(): string {
-  const envUrl = (import.meta.env.VITE_API_URL as string | undefined)?.trim()
+  const envUrl = (import.meta.env?.VITE_API_URL as string | undefined)?.trim()
   let base = envUrl || 'https://api.ametheus.games'
   // Remove trailing slashes
   base = base.replace(/\/+$/, '')
@@ -56,6 +56,10 @@ export function resolveMediaUrl(url?: string | null): string {
   if (trimmed.startsWith('/media/') || trimmed.startsWith('media/')) {
     const id = trimmed.replace(/^\/?media\//, '')
     return `${API_BASE_URL}/api/v1/media/${id}`
+  }
+  if (trimmed.startsWith('/support/') || trimmed.startsWith('support/')) {
+    const rest = trimmed.replace(/^\/+/, '')
+    return `${API_BASE_URL}/api/v1/${rest}`
   }
   if (trimmed.startsWith('/api/v1/')) {
     return `${API_BASE_URL}${trimmed}`
@@ -141,7 +145,7 @@ export async function fetchAuthorizedBlob(urlOrEndpoint: string): Promise<{ blob
       if (email && email.trim()) headers['X-User-Email'] = email.trim()
     } catch {}
   }
-  const resp = await fetch(targetUrl, { headers })
+  const resp = await fetch(targetUrl, { headers, cache: 'no-store' })
   if (!resp.ok) {
     throw new ApiError(resp.status, { message: `Failed to open attachment (${resp.status})` })
   }

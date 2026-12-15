@@ -1,11 +1,26 @@
 import { API_BASE_URL, apiClient, fetchAuthorizedBlob } from './apiClient'
+import {
+  SAFE_INLINE_PREVIEW_IMAGE_MIMES,
+  getAttachmentStatusInfo,
+  getThreadAttachmentsSignature,
+  sanitizeEffectivePreviewMime,
+  assertAttachmentOpenAllowed,
+  formatAttachmentSize,
+  getAttachmentTypeLabel,
+  type AttachmentScanStatus,
+  type SupportAttachment,
+} from './supportAttachmentCore'
 
-export interface SupportAttachment {
-  id: string
-  filename: string
-  content_type: string
-  size: number
-  url?: string | null
+export {
+  SAFE_INLINE_PREVIEW_IMAGE_MIMES,
+  getAttachmentStatusInfo,
+  getThreadAttachmentsSignature,
+  sanitizeEffectivePreviewMime,
+  assertAttachmentOpenAllowed,
+  formatAttachmentSize,
+  getAttachmentTypeLabel,
+  type AttachmentScanStatus,
+  type SupportAttachment,
 }
 
 export interface SupportTicketMessage {
@@ -117,28 +132,17 @@ export async function openSupportAttachmentOnDemand(att: SupportAttachment): Pro
   textPreview?: string
   revoke: () => void
 }> {
-  const target = att.url || (att.id ? `/api/v1/support/attachments/${att.id}` : '')
-  if (!target) {
-    throw new Error('Attachment URL is unavailable.')
-  }
-  // External non-API URLs (e.g. inbound provider links) open directly without attaching backend credentials
-  const isExternalUrl =
-    (target.startsWith('http://') || target.startsWith('https://')) &&
-    !target.startsWith(API_BASE_URL)
-  if (isExternalUrl) {
-    return {
-      objectUrl: target,
-      contentType: att.content_type || 'application/octet-stream',
-      revoke: () => {},
-    }
-  }
+  const target = assertAttachmentOpenAllowed(att)
   const { blob, contentType } = await fetchAuthorizedBlob(target)
-  const effectiveType = contentType || att.content_type || 'application/octet-stream'
+  const safeType = sanitizeEffectivePreviewMime(contentType || att.detected_mime || att.content_type)
+
   const objectUrl = URL.createObjectURL(blob)
   let textPreview: string | undefined
   if (
-    effectiveType.startsWith('text/') ||
-    effectiveType === 'application/json' ||
+    safeType === 'text/plain' ||
+    safeType === 'text/csv' ||
+    safeType === 'text/markdown' ||
+    safeType === 'application/json' ||
     /\.(txt|log|csv|json|md)$/i.test(att.filename || '')
   ) {
     try {
@@ -148,28 +152,10 @@ export async function openSupportAttachmentOnDemand(att: SupportAttachment): Pro
   }
   return {
     objectUrl,
-    contentType: effectiveType,
+    contentType: safeType,
     textPreview,
     revoke: () => URL.revokeObjectURL(objectUrl),
   }
-}
-
-export function formatAttachmentSize(bytes?: number): string {
-  if (!bytes || bytes <= 0) return 'File'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-export function getAttachmentTypeLabel(contentType?: string, filename?: string): string {
-  const fn = (filename || '').toLowerCase()
-  const extMatch = fn.match(/\.([a-z0-9]{1,6})$/)
-  if (extMatch) return extMatch[1].toUpperCase()
-  const ct = (contentType || '').toLowerCase()
-  if (ct.includes('/')) {
-    return ct.split('/')[1].split('+')[0].toUpperCase()
-  }
-  return 'FILE'
 }
 
 export async function getSupportTickets(options?: {

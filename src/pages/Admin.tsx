@@ -118,6 +118,9 @@ import {
   toggleArchiveSupportTicket,
   getSupportTicketDetails,
   getSupportWebSocketUrl,
+  getAttachmentStatusInfo,
+  getThreadAttachmentsSignature,
+  SAFE_INLINE_PREVIEW_IMAGE_MIMES,
   openSupportAttachmentOnDemand,
   formatAttachmentSize,
   getAttachmentTypeLabel,
@@ -736,9 +739,12 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
           const prevLastId = prevMsgs.length ? prevMsgs[prevMsgs.length - 1]?.id : null
           const freshLastId = freshMsgs.length ? freshMsgs[freshMsgs.length - 1]?.id : null
           const hasMessageChanges = prevMsgs.length !== freshMsgs.length || prevLastId !== freshLastId
+          const prevAttSig = getThreadAttachmentsSignature(prevMsgs)
+          const freshAttSig = getThreadAttachmentsSignature(freshMsgs)
 
           if (
             !hasMessageChanges &&
+            prevAttSig === freshAttSig &&
             prev.status === fresh.status &&
             prev.has_new_reply === fresh.has_new_reply &&
             prev.updated_at === fresh.updated_at
@@ -8037,6 +8043,24 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                                   {m.attachments.map((att: any, attIdx: number) => {
                                     const attKey = att.id || att.filename || String(attIdx)
                                     const isOpening = openingAttachmentId === attKey
+                                    const statusInfo = getAttachmentStatusInfo(att.scan_status)
+                                    const metaText = `${getAttachmentTypeLabel(att.detected_mime || att.content_type, att.filename)} · ${formatAttachmentSize(att.size_bytes || att.size)}`
+                                    if (!statusInfo.canOpen) {
+                                      return (
+                                        <div
+                                          key={attKey}
+                                          className="w-full flex items-center justify-between gap-3 text-left text-[11px] bg-white/5 px-2.5 py-1.5 rounded border border-white/10"
+                                        >
+                                          <span className="flex items-center gap-2 min-w-0">
+                                            <span className="truncate font-semibold text-ink">{att.filename}</span>
+                                            <span className="shrink-0 text-[10px] text-dim">{metaText}</span>
+                                          </span>
+                                          <span className={`shrink-0 text-[10px] font-bold uppercase px-2 py-0.5 border ${statusInfo.badgeClass}`}>
+                                            {statusInfo.label}
+                                          </span>
+                                        </div>
+                                      )
+                                    }
                                     return (
                                       <button
                                         key={attKey}
@@ -8047,12 +8071,10 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                                       >
                                         <span className="flex items-center gap-2 min-w-0">
                                           <span className="truncate font-semibold text-ink">{att.filename}</span>
-                                          <span className="shrink-0 text-[10px] text-dim">
-                                            {getAttachmentTypeLabel(att.content_type, att.filename)} · {formatAttachmentSize(att.size)}
-                                          </span>
+                                          <span className="shrink-0 text-[10px] text-dim">{metaText}</span>
                                         </span>
                                         <span className="shrink-0 text-[10px] font-bold uppercase text-cyan">
-                                          {isOpening ? 'Loading...' : 'Open Attachment'}
+                                          {isOpening ? 'Loading...' : statusInfo.label}
                                         </span>
                                       </button>
                                     )
@@ -8091,6 +8113,24 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                                 {m.attachments.map((att: any, attIdx: number) => {
                                   const attKey = att.id || att.filename || String(attIdx)
                                   const isOpening = openingAttachmentId === attKey
+                                  const statusInfo = getAttachmentStatusInfo(att.scan_status)
+                                  const metaText = `${getAttachmentTypeLabel(att.detected_mime || att.content_type, att.filename)} · ${formatAttachmentSize(att.size_bytes || att.size)}`
+                                  if (!statusInfo.canOpen) {
+                                    return (
+                                      <div
+                                        key={attKey}
+                                        className="w-full flex items-center justify-between gap-3 text-left text-[11px] text-ink bg-white/5 px-2.5 py-1.5 rounded border border-white/10"
+                                      >
+                                        <span className="flex items-center gap-2 min-w-0">
+                                          <span className="truncate font-semibold">{att.filename}</span>
+                                          <span className="shrink-0 text-[10px] text-dim">{metaText}</span>
+                                        </span>
+                                        <span className={`shrink-0 text-[10px] font-bold uppercase px-2 py-0.5 border ${statusInfo.badgeClass}`}>
+                                          {statusInfo.label}
+                                        </span>
+                                      </div>
+                                    )
+                                  }
                                   return (
                                     <button
                                       key={attKey}
@@ -8101,12 +8141,10 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                                     >
                                       <span className="flex items-center gap-2 min-w-0">
                                         <span className="truncate font-semibold">{att.filename}</span>
-                                        <span className="shrink-0 text-[10px] text-dim">
-                                          {getAttachmentTypeLabel(att.content_type, att.filename)} · {formatAttachmentSize(att.size)}
-                                        </span>
+                                        <span className="shrink-0 text-[10px] text-dim">{metaText}</span>
                                       </span>
                                       <span className="shrink-0 text-[10px] font-bold uppercase text-cyan">
-                                        {isOpening ? 'Loading...' : 'Open Attachment'}
+                                        {isOpening ? 'Loading...' : statusInfo.label}
                                       </span>
                                     </button>
                                   )
@@ -8292,16 +8330,17 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
               </div>
 
               <div className="p-4 overflow-auto flex-1 bg-void/60 flex items-center justify-center min-h-[240px]">
-                {attachmentPreview.contentType.startsWith('image/') ? (
+                {SAFE_INLINE_PREVIEW_IMAGE_MIMES.has(attachmentPreview.contentType.toLowerCase()) ? (
                   <img
                     src={attachmentPreview.objectUrl}
                     alt={attachmentPreview.filename}
                     className="max-h-[70vh] max-w-full object-contain border border-white/10"
                   />
-                ) : attachmentPreview.contentType === 'application/pdf' ? (
+                ) : attachmentPreview.contentType.toLowerCase() === 'application/pdf' ? (
                   <iframe
                     src={attachmentPreview.objectUrl}
                     title={attachmentPreview.filename}
+                    sandbox=""
                     className="w-full h-[70vh] border border-white/10 bg-white"
                   />
                 ) : attachmentPreview.textPreview !== undefined ? (
