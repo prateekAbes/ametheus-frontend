@@ -163,6 +163,12 @@ export function subscribeSupportTicketUpdates(
     ws.onerror = () => {
       // Silent: caller polling interval remains active as fallback
     }
+    ws.onclose = () => {
+      if (pingTimer) {
+        clearInterval(pingTimer)
+        pingTimer = null
+      }
+    }
   } catch {
     // Silent fallback to caller polling
   }
@@ -179,7 +185,7 @@ export function subscribeSupportTicketUpdates(
         ws.onerror = null
         ws.onclose = null
         if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
-          ws.close()
+          ws.close(1000, 'Client unsubscribe')
         }
       } catch {
         // Ignore close errors

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { WS_MAX_RECONNECT_ATTEMPTS, computeWsReconnectDelayMs } from '../services/apiClient'
 import { getTournamentWebSocketUrl } from '../services/tournamentEngine'
 
 export interface TournamentEngineWsMessage {
@@ -15,7 +16,8 @@ export interface TournamentEngineWsMessage {
 /**
  * Subscribes to /api/v1/ws/ticker real-time events for a given tournament (or all tournaments when omitted).
  * Triggers `onSync` on matching events, falls back to REST polling while WebSockets are unavailable,
- * and automatically re-syncs over REST whenever the socket reconnects.
+ * caps consecutive handshake failures with exponential backoff + jitter (2s -> 4s -> 8s -> 16s -> max 30s, cap 5),
+ * and closes any open/connecting socket cleanly (`close(1000)`) on unmount.
  */
 export function useTournamentLiveSync(
   tournamentId: string | null | undefined,
@@ -34,7 +36,7 @@ export function useTournamentLiveSync(
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null
     let fallbackPollTimer: ReturnType<typeof setInterval> | null = null
     let hasConnectedOnce = false
-    let reconnectAttempt = 0
+    let consecutiveFailures = 0
 
     const stopFallbackPolling = () => {
       if (fallbackPollTimer) {
@@ -52,6 +54,13 @@ export function useTournamentLiveSync(
       }, 8000)
     }
 
+    const clearReconnectTimer = () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
+    }
+
     const cleanupSocket = () => {
       if (pingTimer) {
         clearInterval(pingTimer)
@@ -64,7 +73,7 @@ export function useTournamentLiveSync(
           ws.onerror = null
           ws.onclose = null
           if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
-            ws.close()
+            ws.close(1000, 'Client disconnect')
           }
         } catch {
           // Ignore close errors
@@ -75,8 +84,12 @@ export function useTournamentLiveSync(
 
     const scheduleReconnect = () => {
       if (unmounted || reconnectTimer) return
-      const delayMs = Math.min(3500 * Math.pow(2, Math.min(reconnectAttempt, 2)), 14000)
-      reconnectAttempt += 1
+      consecutiveFailures += 1
+      if (consecutiveFailures >= WS_MAX_RECONNECT_ATTEMPTS) {
+        // Stay quietly on fallback REST polling without endless reconnect loops.
+        return
+      }
+      const delayMs = computeWsReconnectDelayMs(consecutiveFailures - 1)
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null
         connect()
@@ -84,7 +97,7 @@ export function useTournamentLiveSync(
     }
 
     const connect = () => {
-      if (unmounted) return
+      if (unmounted || consecutiveFailures >= WS_MAX_RECONNECT_ATTEMPTS) return
       cleanupSocket()
       try {
         ws = new WebSocket(getTournamentWebSocketUrl())
@@ -96,8 +109,12 @@ export function useTournamentLiveSync(
       }
 
       ws.onopen = () => {
-        if (unmounted) return
-        reconnectAttempt = 0
+        if (unmounted) {
+          cleanupSocket()
+          return
+        }
+        consecutiveFailures = 0
+        clearReconnectTimer()
         stopFallbackPolling()
         setWsConnected(true)
         if (hasConnectedOnce) {
@@ -127,6 +144,7 @@ export function useTournamentLiveSync(
       }
 
       ws.onerror = () => {
+        if (unmounted) return
         setWsConnected(false)
         startFallbackPolling()
       }
@@ -145,7 +163,7 @@ export function useTournamentLiveSync(
     return () => {
       unmounted = true
       setWsConnected(false)
-      if (reconnectTimer) clearTimeout(reconnectTimer)
+      clearReconnectTimer()
       stopFallbackPolling()
       cleanupSocket()
     }

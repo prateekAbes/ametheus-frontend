@@ -17,6 +17,24 @@ function resolveApiBaseUrl(): string {
 export const API_BASE_URL = resolveApiBaseUrl()
 
 export const WS_TICKER_PATH = '/api/v1/ws/ticker'
+export const WS_MAX_RECONNECT_ATTEMPTS = 5
+export const WS_RECONNECT_BASE_MS = 2000
+export const WS_RECONNECT_MAX_MS = 30000
+
+/**
+ * Computes exponential backoff with jitter (2s -> 4s -> 8s -> 16s -> max 30s)
+ * for WebSocket reconnect attempts.
+ */
+export function computeWsReconnectDelayMs(
+  attempt: number,
+  randomValue: number = Math.random(),
+): number {
+  const safeAttempt = Math.max(0, Math.floor(attempt))
+  const base = Math.min(WS_RECONNECT_BASE_MS * Math.pow(2, safeAttempt), WS_RECONNECT_MAX_MS)
+  const clampedRandom = Math.min(Math.max(randomValue, 0), 1)
+  const maxJitter = Math.min(Math.round(base * 0.2), 1000)
+  return Math.min(base + Math.round(clampedRandom * maxJitter), WS_RECONNECT_MAX_MS)
+}
 
 /**
  * Builds the canonical WebSocket ticker URL from an API base URL.

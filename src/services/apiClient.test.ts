@@ -1,6 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ApiError, WS_TICKER_PATH, apiClient, buildWebSocketTickerUrl, parseRetryAfterSeconds } from './apiClient.ts'
+import {
+  ApiError,
+  WS_MAX_RECONNECT_ATTEMPTS,
+  WS_TICKER_PATH,
+  apiClient,
+  buildWebSocketTickerUrl,
+  computeWsReconnectDelayMs,
+  parseRetryAfterSeconds,
+} from './apiClient.ts'
 
 test('buildWebSocketTickerUrl normalizes base URLs consistently to /api/v1/ws/ticker', () => {
   assert.equal(WS_TICKER_PATH, '/api/v1/ws/ticker')
@@ -81,4 +89,17 @@ test('apiClient deduplicates identical concurrent GET requests and skips retries
   } finally {
     globalThis.fetch = origFetch
   }
+})
+
+test('computeWsReconnectDelayMs uses exponential backoff with jitter capped at 30s and max 5 failures', () => {
+  assert.equal(WS_MAX_RECONNECT_ATTEMPTS, 5)
+  assert.equal(computeWsReconnectDelayMs(0, 0), 2000)
+  assert.equal(computeWsReconnectDelayMs(1, 0), 4000)
+  assert.equal(computeWsReconnectDelayMs(2, 0), 8000)
+  assert.equal(computeWsReconnectDelayMs(3, 0), 16000)
+  assert.equal(computeWsReconnectDelayMs(4, 0), 30000)
+  assert.equal(computeWsReconnectDelayMs(10, 1), 30000)
+
+  const jittered = computeWsReconnectDelayMs(0, 0.5)
+  assert.ok(jittered > 2000 && jittered <= 2400)
 })
