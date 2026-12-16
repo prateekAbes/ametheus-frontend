@@ -12,9 +12,6 @@ import { getGames, Game as ApiGame } from '../services/games'
 import EsportsHeroVisual from '../components/EsportsHeroVisual'
 import {
   CATALOG,
-  HERO_SLIDES,
-  HERO_SPOTLIGHT,
-  TOUR_EXTRA,
   gameBy,
   img,
   inr,

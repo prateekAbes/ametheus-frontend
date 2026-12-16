@@ -76,6 +76,8 @@ export interface Tournament {
   final_results?: Array<{ award_name: string; recipient_type: string; recipient_id: string; recipient_name: string; prize_amount?: number; display_order?: number }>
   results_display_duration_days?: number
   completed_at?: string
+  live_tournament_scheduled?: boolean
+  parent_tournament_id?: string | null
 }
 
 export interface NormalizedTournament {
@@ -147,6 +149,10 @@ export interface NormalizedTournament {
   results_display_duration_days?: number
   completedAt?: string
   completed_at?: string
+  liveTournamentScheduled?: boolean
+  live_tournament_scheduled?: boolean
+  parentTournamentId?: string | null
+  parent_tournament_id?: string | null
 }
 
 export function getRequiredTeamSizeDisplay(tour: NormalizedTournament | Tournament | null | undefined): string {
@@ -324,6 +330,10 @@ export function normalizeTournament(t: Tournament): NormalizedTournament {
     results_display_duration_days: t.results_display_duration_days ?? (t as any).resultsDisplayDurationDays ?? 30,
     completedAt: t.completed_at || (t as any).completedAt || (t as any).completed_at,
     completed_at: t.completed_at || (t as any).completedAt || (t as any).completed_at,
+    liveTournamentScheduled: Boolean(t.live_tournament_scheduled ?? (t as any).liveTournamentScheduled),
+    live_tournament_scheduled: Boolean(t.live_tournament_scheduled ?? (t as any).liveTournamentScheduled),
+    parentTournamentId: t.parent_tournament_id ?? (t as any).parentTournamentId ?? null,
+    parent_tournament_id: t.parent_tournament_id ?? (t as any).parentTournamentId ?? null,
   }
 }
 

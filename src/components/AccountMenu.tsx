@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { Link, useLocation } from 'react-router'
 import { useClerk } from '@clerk/react'
 import { useAuthContext } from '../context/AuthContext'
-import { GAMES, TOURNAMENTS, gameBy } from '../lib/data'
+import { GAMES } from '../lib/data'
 
 const I = {
   user: <><circle cx="12" cy="8" r="4" /><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" /></>,
@@ -37,10 +37,6 @@ const MOTION: Record<keyof typeof I, string> = {
 function useAccent(pathname: string) {
   const [, kind, id] = pathname.split('/')
   if (kind === 'games') return GAMES.find((g) => g.slug === id)?.accent ?? '#3ef2ff'
-  if (kind === 'tournaments' && id) {
-    const t = TOURNAMENTS.find((x) => x.id === id)
-    if (t) return gameBy(t.game).accent
-  }
   return '#3ef2ff'
 }
 

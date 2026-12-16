@@ -165,6 +165,8 @@ export interface EngineMatch {
 export interface EngineTournamentSummary {
   tournament_id: string
   id: string
+  parent_tournament_id?: string
+  live_tournament_scheduled?: boolean
   slug: string
   name: string
   title: string
@@ -173,7 +175,15 @@ export interface EngineTournamentSummary {
   format: EngineTournamentFormat
   status: EngineTournamentStatus
   registration_capacity: number
+  max_teams?: number
   team_size: number
+  is_solo?: boolean
+  participation_mode?: string
+  registered_teams?: number
+  confirmed_teams?: number
+  registered_teams_count?: number
+  banner_url?: string
+  hero_banner_url?: string | null
   registration_deadline?: string | null
   starts_at?: string | null
   entry_fee?: number
@@ -321,24 +331,47 @@ export async function checkInMatchEngine(
 }
 
 // Admin Competition Management Endpoints
-export async function createEngineTournament(payload: {
+export interface EligibleParentTournament {
+  tournament_id: string
+  id: string
+  slug: string
   name: string
+  title: string
   game: string
+  game_name: string
   game_id?: string
-  format: EngineTournamentFormat
+  status: string
+  parent_status: string
   registration_capacity: number
+  max_teams: number
   team_size: number
-  registration_deadline?: string
-  entry_fee?: number
+  is_solo: boolean
+  participation_mode: string
+  registered_teams_count: number
+  registered_teams: number
+  starts_at?: string | null
   prize_pool?: number
-  prize_distribution?: Array<Record<string, any>>
-  rules?: any[]
-  schedule?: any[]
-  status?: EngineTournamentStatus
-  format_config: EngineFormatConfig
+}
+
+export async function fetchEligibleLiveParentTournaments(): Promise<EligibleParentTournament[]> {
+  const res = await apiClient<{ tournaments: EligibleParentTournament[] }>('/admin/live-tournaments/eligible')
+  return Array.isArray(res?.tournaments) ? res.tournaments : []
+}
+
+export async function fetchAdminLiveTournaments(): Promise<EngineTournamentSummary[]> {
+  const res = await apiClient<{ tournaments: EngineTournamentSummary[] }>('/admin/live-tournaments')
+  return Array.isArray(res?.tournaments) ? res.tournaments : []
+}
+
+export async function createEngineTournament(payload: {
+  tournament_id: string
+  parent_tournament_id?: string
+  format: EngineTournamentFormat
+  format_config?: EngineFormatConfig
+  broadcast?: Partial<EngineBroadcast>
   description?: string
 }): Promise<EngineTournamentSummary> {
-  return apiClient<EngineTournamentSummary>('/admin/tournaments', {
+  return apiClient<EngineTournamentSummary>('/admin/live-tournaments', {
     method: 'POST',
     body: JSON.stringify(payload),
   })

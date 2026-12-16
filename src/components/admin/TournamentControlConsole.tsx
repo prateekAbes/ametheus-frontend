@@ -2,11 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Hud, Dot, Panel } from '../ui'
 import type { Game } from '../../services/games'
 import type { Tournament } from '../../services/tournaments'
-import { inr } from '../../lib/data'
 import { useTournamentLiveSync } from '../../hooks/useTournamentLiveSync'
 import {
   approveEngineMatchResult,
   createEngineTournament,
+  fetchAdminLiveTournaments,
+  fetchEligibleLiveParentTournaments,
   fetchEngineAuditLogs,
   fetchTournamentLeaderboards,
   fetchTournamentStructureEngine,
@@ -19,13 +20,14 @@ import {
   updateEngineBroadcast,
   updateEngineLiveTelemetry,
   updateEngineTournament,
+  type EligibleParentTournament,
   type EngineAuditLogEntry,
   type EngineFormatConfig,
   type EngineMatch,
   type EngineStandingRow,
   type EngineStructureResponse,
   type EngineTournamentFormat,
-  type EngineTournamentStatus,
+  type EngineTournamentSummary,
 } from '../../services/tournamentEngine'
 
 export interface PrizePayoutPrefill {
@@ -54,11 +56,17 @@ const DEFAULT_POINTS_JSON = JSON.stringify(
 
 export function TournamentControlConsole({
   tournaments,
-  games,
+  games: _games,
   onReloadAdminData,
   onIssuePrizePayout,
 }: TournamentControlConsoleProps) {
-  const [selectedTid, setSelectedTid] = useState<string>(() => tournaments[0]?.id || '')
+  const [liveTournaments, setLiveTournaments] = useState<EngineTournamentSummary[]>([])
+  const [eligibleParents, setEligibleParents] = useState<EligibleParentTournament[]>([])
+  const [loadingEligible, setLoadingEligible] = useState(false)
+  const [selectedParentTid, setSelectedParentTid] = useState<string>('')
+  const [selectedTid, setSelectedTid] = useState<string>(
+    () => tournaments.find((t) => Boolean(t.live_tournament_scheduled))?.id || '',
+  )
   const [subTab, setSubTab] = useState<DeskSubTab>('DESK')
   const [structure, setStructure] = useState<EngineStructureResponse | null>(null)
   const [adminMatches, setAdminMatches] = useState<EngineMatch[]>([])
@@ -68,19 +76,10 @@ export function TournamentControlConsole({
   const [actionBusy, setActionBusy] = useState(false)
   const [bannerMsg, setBannerMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
 
-  // Builder / Configurator state
+  // Builder / Configurator state (Two-Phase Extension: inherits parent metadata automatically)
   const [builderMode, setBuilderMode] = useState<'edit' | 'create'>('create')
   const [builderForm, setBuilderForm] = useState({
-    name: '',
-    game_id: games[0]?.id || '',
     format: 'elimination' as EngineTournamentFormat,
-    registration_capacity: 16,
-    team_size: 1,
-    prize_pool: 5000,
-    entry_fee: 0,
-    status: 'registration_open' as EngineTournamentStatus,
-    seeding_mode: 'seeded',
-    best_of: 1 as 1 | 3,
     third_place_match: false,
     lobby_capacity: 16,
     matches_per_round: 1,
@@ -89,7 +88,6 @@ export function TournamentControlConsole({
     points_table_json: DEFAULT_POINTS_JSON,
     allocation_strategy: 'balanced',
     stage_cutoffs_csv: '',
-    description: '',
   })
 
   // Structure preview state
@@ -118,20 +116,47 @@ export function TournamentControlConsole({
   const [overrideForm, setOverrideForm] = useState({ reason: '', winner_participant_id: '', score_a: 0, score_b: 0, force_recalculate: false, results_json: '[]' })
   const [copiedOverlay, setCopiedOverlay] = useState(false)
 
-  useEffect(() => {
-    if (!selectedTid && tournaments.length > 0) {
-      setSelectedTid(tournaments[0].id)
+  const loadLiveLists = useCallback(async () => {
+    setLoadingEligible(true)
+    try {
+      const [liveList, eligList] = await Promise.all([
+        fetchAdminLiveTournaments().catch(() => [] as EngineTournamentSummary[]),
+        fetchEligibleLiveParentTournaments().catch(() => [] as EligibleParentTournament[]),
+      ])
+      setLiveTournaments(liveList)
+      setEligibleParents(eligList)
+      setSelectedTid((prev) =>
+        prev && liveList.some((t) => t.tournament_id === prev)
+          ? prev
+          : liveList[0]?.tournament_id || '',
+      )
+      setSelectedParentTid((prev) =>
+        prev && eligList.some((p) => p.tournament_id === prev)
+          ? prev
+          : eligList[0]?.tournament_id || '',
+      )
+    } finally {
+      setLoadingEligible(false)
     }
-  }, [tournaments, selectedTid])
+  }, [])
 
   useEffect(() => {
-    if (!builderForm.game_id && games.length > 0) {
-      setBuilderForm((prev) => ({ ...prev, game_id: games[0].id }))
-    }
-  }, [games, builderForm.game_id])
+    loadLiveLists()
+  }, [loadLiveLists, tournaments])
+
+  const selectedParent = useMemo(
+    () => eligibleParents.find((p) => p.tournament_id === selectedParentTid) || null,
+    [eligibleParents, selectedParentTid],
+  )
 
   const loadSelectedTournament = useCallback(async () => {
-    if (!selectedTid) return
+    if (!selectedTid) {
+      setStructure(null)
+      setAdminMatches([])
+      setStandings([])
+      setAuditLogs([])
+      return
+    }
     try {
       const [struct, admM, lb, logs] = await Promise.all([
         fetchTournamentStructureEngine(selectedTid),
@@ -212,12 +237,9 @@ export function TournamentControlConsole({
     setActionBusy(true)
     setBannerMsg(null)
     try {
-      const selectedGame = games.find((g) => g.id === builderForm.game_id)
       const formatConfig: EngineFormatConfig =
         builderForm.format === 'elimination'
           ? {
-              seeding_mode: builderForm.seeding_mode,
-              best_of: builderForm.best_of,
               third_place_match: builderForm.third_place_match,
             }
           : {
@@ -234,41 +256,37 @@ export function TournamentControlConsole({
             }
 
       if (builderMode === 'create') {
+        if (!selectedParent) {
+          setBannerMsg({
+            kind: 'err',
+            text: 'Select a Registration Closed parent tournament before scheduling a Live Tournament.',
+          })
+          return
+        }
         const created = await createEngineTournament({
-          name: builderForm.name,
-          game: selectedGame?.name || builderForm.game_id || 'Esports',
-          game_id: builderForm.game_id,
+          tournament_id: selectedParent.tournament_id,
+          parent_tournament_id: selectedParent.tournament_id,
           format: builderForm.format,
-          registration_capacity: Number(builderForm.registration_capacity),
-          team_size: Number(builderForm.team_size),
-          prize_pool: Number(builderForm.prize_pool),
-          entry_fee: Number(builderForm.entry_fee),
-          status: builderForm.status,
           format_config: formatConfig,
-          description: builderForm.description,
         })
         setSelectedTid(created.tournament_id)
-        setBannerMsg({ kind: 'ok', text: `Tournament "${created.name}" created cleanly.` })
+        setBannerMsg({
+          kind: 'ok',
+          text: `Live tournament "${created.name}" scheduled cleanly from parent tournament.`,
+        })
       } else if (selectedTid) {
         const updated = await updateEngineTournament(selectedTid, {
-          name: builderForm.name || structure?.tournament.name,
-          game_id: builderForm.game_id,
           format: builderForm.format,
-          registration_capacity: Number(builderForm.registration_capacity),
-          team_size: Number(builderForm.team_size),
-          prize_pool: Number(builderForm.prize_pool),
-          entry_fee: Number(builderForm.entry_fee),
-          status: builderForm.status,
           format_config: formatConfig,
-          description: builderForm.description,
         })
-        setBannerMsg({ kind: 'ok', text: `Tournament "${updated.name}" updated.` })
+        setBannerMsg({ kind: 'ok', text: `Live tournament "${updated.name}" configuration saved.` })
       }
+      await loadLiveLists()
       onReloadAdminData()
       await loadSelectedTournament()
       setSubTab('STRUCTURE')
     } catch (err: any) {
-      setBannerMsg({ kind: 'err', text: err?.message || 'Validation failed while saving tournament configuration.' })
+      setBannerMsg({ kind: 'err', text: err?.message || 'Validation failed while saving live tournament configuration.' })
     } finally {
       setActionBusy(false)
     }
@@ -280,16 +298,7 @@ export function TournamentControlConsole({
     const cfg = t.format_config || {}
     setBuilderMode('edit')
     setBuilderForm({
-      name: t.name,
-      game_id: t.game_id || games[0]?.id || '',
       format: t.format,
-      registration_capacity: t.registration_capacity,
-      team_size: t.team_size,
-      prize_pool: Number(t.prize_pool || 0),
-      entry_fee: Number(t.entry_fee || 0),
-      status: t.status,
-      seeding_mode: cfg.seeding_mode || 'seeded',
-      best_of: (cfg.best_of === 3 ? 3 : 1),
       third_place_match: Boolean(cfg.third_place_match),
       lobby_capacity: cfg.lobby_capacity || 16,
       matches_per_round: cfg.matches_per_round || 1,
@@ -298,7 +307,6 @@ export function TournamentControlConsole({
       points_table_json: JSON.stringify(cfg.points_table || JSON.parse(DEFAULT_POINTS_JSON), null, 2),
       allocation_strategy: cfg.allocation_strategy || 'balanced',
       stage_cutoffs_csv: (cfg.stage_cutoffs || []).join(', '),
-      description: '',
     })
   }
 
@@ -550,10 +558,12 @@ export function TournamentControlConsole({
             }}
             className="border border-white/15 bg-surface px-3 py-2 text-ink outline-none min-w-[240px]"
           >
-            <option value="">— Select Tournament —</option>
-            {tournaments.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.title} ({t.format})
+            <option value="">
+              {liveTournaments.length > 0 ? '— Select Live Tournament —' : '— No Scheduled Live Tournaments —'}
+            </option>
+            {liveTournaments.map((t) => (
+              <option key={t.tournament_id} value={t.tournament_id}>
+                {t.name} ({t.format === 'battle_royale' ? 'Battle Royale' : 'Elimination'})
               </option>
             ))}
           </select>
@@ -561,11 +571,12 @@ export function TournamentControlConsole({
             type="button"
             onClick={() => {
               setBuilderMode('create')
+              loadLiveLists()
               setSubTab('BUILDER')
             }}
             className="border border-cyan bg-cyan px-3.5 py-2 font-bold uppercase text-void hover:brightness-110 cursor-pointer"
           >
-            + New Engine Tournament
+            + New Live Tournament
           </button>
         </div>
       </div>
@@ -1182,59 +1193,110 @@ export function TournamentControlConsole({
         </div>
       )}
 
-      {/* SUBTAB 4: TOURNAMENT BUILDER */}
+      {/* SUBTAB 4: LIVE TOURNAMENT BUILDER (TWO-PHASE EXTENSION) */}
       {subTab === 'BUILDER' && (
         <Panel className="p-6 space-y-5 font-mono text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
             <h3 className="font-display text-xl font-black uppercase text-ink">
-              {builderMode === 'create' ? 'Create Tournament (Unified Engine)' : 'Edit Selected Tournament Rules'}
+              {builderMode === 'create' ? 'New Live Tournament (From Registration Closed)' : 'Edit Live Tournament Format'}
             </h3>
             {structure && (
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setBuilderMode('create')}
+                  onClick={() => {
+                    setBuilderMode('create')
+                    loadLiveLists()
+                  }}
                   className="border border-white/15 px-3 py-1 uppercase text-dim hover:text-ink cursor-pointer"
                 >
-                  Switch to New
+                  Schedule New
                 </button>
                 <button
                   type="button"
                   onClick={loadExistingIntoBuilder}
                   className="border border-cyan px-3 py-1 uppercase text-cyan cursor-pointer"
                 >
-                  Load Selected ({structure.tournament.name})
+                  Edit Selected ({structure.tournament.name})
                 </button>
               </div>
             )}
           </div>
 
-          <form onSubmit={handleSaveBuilder} className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-3">
-              <div>
-                <label className="text-dim uppercase text-[10px]">Tournament Name</label>
-                <input
-                  required
-                  value={builderForm.name}
-                  onChange={(e) => setBuilderForm({ ...builderForm, name: e.target.value })}
-                  placeholder="Tournament Title"
-                  className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                />
-              </div>
-              <div>
-                <label className="text-dim uppercase text-[10px]">Game</label>
-                <select
-                  value={builderForm.game_id}
-                  onChange={(e) => setBuilderForm({ ...builderForm, game_id: e.target.value })}
-                  className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                >
-                  {games.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+          {builderMode === 'create' && loadingEligible && eligibleParents.length === 0 ? (
+            <div className="border border-white/10 bg-void p-8 text-center text-dim uppercase">
+              Checking eligible Registration Closed tournaments...
+            </div>
+          ) : builderMode === 'create' && eligibleParents.length === 0 ? (
+            <div className="border border-dashed border-white/15 bg-void p-8 text-center space-y-2">
+              <Hud className="text-dim">No Closed-Registration Tournaments Ready</Hud>
+              <p className="text-ink/80 max-w-lg mx-auto">
+                Only regular tournaments currently in Registration Closed status (and not already scheduled) can become a Live Tournament. Close registration on a regular tournament first.
+              </p>
+            </div>
+          ) : (
+            <form onSubmit={handleSaveBuilder} className="space-y-4">
+              {builderMode === 'create' ? (
+                <>
+                  <div>
+                    <label className="text-dim uppercase text-[10px]">
+                      Select Parent Tournament (Registration Closed Only)
+                    </label>
+                    <select
+                      value={selectedParentTid}
+                      onChange={(e) => setSelectedParentTid(e.target.value)}
+                      className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
+                    >
+                      {eligibleParents.map((p) => (
+                        <option key={p.tournament_id} value={p.tournament_id}>
+                          {p.name} — {p.game} ({p.registered_teams_count} {p.is_solo ? 'Players' : 'Teams'} Registered)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {selectedParent && (
+                    <div className="grid gap-3 sm:grid-cols-4 border border-white/10 bg-void/60 p-4 text-[11px]">
+                      <div>
+                        <span className="block text-dim uppercase text-[10px]">Tournament Name</span>
+                        <span className="font-bold text-ink">{selectedParent.name}</span>
+                      </div>
+                      <div>
+                        <span className="block text-dim uppercase text-[10px]">Game</span>
+                        <span className="font-bold text-cyan">{selectedParent.game}</span>
+                      </div>
+                      <div>
+                        <span className="block text-dim uppercase text-[10px]">Parent Status</span>
+                        <span className="font-bold text-ink">Registration Closed</span>
+                      </div>
+                      <div>
+                        <span className="block text-dim uppercase text-[10px]">Registered Participants</span>
+                        <span className="font-bold text-ink">
+                          {selectedParent.registered_teams_count} {selectedParent.is_solo ? 'Players' : 'Teams'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                structure && (
+                  <div className="grid gap-3 sm:grid-cols-3 border border-white/10 bg-void/60 p-4 text-[11px]">
+                    <div>
+                      <span className="block text-dim uppercase text-[10px]">Tournament Name</span>
+                      <span className="font-bold text-ink">{structure.tournament.name}</span>
+                    </div>
+                    <div>
+                      <span className="block text-dim uppercase text-[10px]">Game</span>
+                      <span className="font-bold text-cyan">{structure.tournament.game}</span>
+                    </div>
+                    <div>
+                      <span className="block text-dim uppercase text-[10px]">Tournament ID</span>
+                      <span className="text-ink truncate block">{structure.tournament.tournament_id}</span>
+                    </div>
+                  </div>
+                )
+              )}
+
               <div>
                 <label className="text-dim uppercase text-[10px]">Competition Format</label>
                 <select
@@ -1242,175 +1304,104 @@ export function TournamentControlConsole({
                   onChange={(e) =>
                     setBuilderForm({ ...builderForm, format: e.target.value as EngineTournamentFormat })
                   }
-                  className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
+                  className="mt-1 w-full sm:w-80 block border border-white/15 bg-void p-2.5 text-ink outline-none"
                 >
-                  <option value="elimination">Elimination (Knockout)</option>
-                  <option value="battle_royale">Battle Royale (Points-Based)</option>
+                  <option value="elimination">Elimination</option>
+                  <option value="battle_royale">Battle Royale</option>
                 </select>
               </div>
-            </div>
 
-            <div className="grid gap-4 sm:grid-cols-4">
-              <div>
-                <label className="text-dim uppercase text-[10px]">Capacity</label>
-                <input
-                  type="number"
-                  min="2"
-                  value={builderForm.registration_capacity}
-                  onChange={(e) => setBuilderForm({ ...builderForm, registration_capacity: Number(e.target.value) })}
-                  className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                />
-              </div>
-              <div>
-                <label className="text-dim uppercase text-[10px]">Team Size</label>
-                <input
-                  type="number"
-                  min="1"
-                  value={builderForm.team_size}
-                  onChange={(e) => setBuilderForm({ ...builderForm, team_size: Number(e.target.value) })}
-                  className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                />
-              </div>
-              <div>
-                <label className="text-dim uppercase text-[10px]">Prize Pool ({inr(builderForm.prize_pool)})</label>
-                <input
-                  type="number"
-                  min="0"
-                  value={builderForm.prize_pool}
-                  onChange={(e) => setBuilderForm({ ...builderForm, prize_pool: Number(e.target.value) })}
-                  className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                />
-              </div>
-              <div>
-                <label className="text-dim uppercase text-[10px]">Status</label>
-                <select
-                  value={builderForm.status}
-                  onChange={(e) => setBuilderForm({ ...builderForm, status: e.target.value as EngineTournamentStatus })}
-                  className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                >
-                  <option value="draft">draft</option>
-                  <option value="registration_open">registration_open</option>
-                  <option value="registration_closed">registration_closed</option>
-                  <option value="live">live</option>
-                  <option value="frozen">frozen</option>
-                  <option value="completed">completed</option>
-                  <option value="cancelled">cancelled</option>
-                </select>
-              </div>
-            </div>
+              {builderForm.format === 'elimination' ? (
+                <div className="border-t border-white/10 pt-4">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={builderForm.third_place_match}
+                      onChange={(e) => setBuilderForm({ ...builderForm, third_place_match: e.target.checked })}
+                    />
+                    <span>Enable Third-Place Match</span>
+                  </label>
+                </div>
+              ) : (
+                <div className="space-y-4 border-t border-white/10 pt-4">
+                  <div className="grid gap-4 sm:grid-cols-4">
+                    <div>
+                      <label className="text-dim uppercase text-[10px]">Lobby Capacity</label>
+                      <input
+                        type="number"
+                        min="2"
+                        value={builderForm.lobby_capacity}
+                        onChange={(e) => setBuilderForm({ ...builderForm, lobby_capacity: Number(e.target.value) })}
+                        className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-dim uppercase text-[10px]">Matches / Round</label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={builderForm.matches_per_round}
+                        onChange={(e) => setBuilderForm({ ...builderForm, matches_per_round: Number(e.target.value) })}
+                        className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-dim uppercase text-[10px]">Points Per Kill</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        value={builderForm.points_per_kill}
+                        onChange={(e) => setBuilderForm({ ...builderForm, points_per_kill: Number(e.target.value) })}
+                        className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-dim uppercase text-[10px]">Lobby Strategy</label>
+                      <select
+                        value={builderForm.allocation_strategy}
+                        onChange={(e) => setBuilderForm({ ...builderForm, allocation_strategy: e.target.value })}
+                        className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
+                      >
+                        <option value="balanced">Balanced</option>
+                        <option value="seeded">Seeded Snake</option>
+                        <option value="random">Random</option>
+                      </select>
+                    </div>
+                  </div>
 
-            {builderForm.format === 'elimination' ? (
-              <div className="grid gap-4 sm:grid-cols-3 border-t border-white/10 pt-4">
-                <div>
-                  <label className="text-dim uppercase text-[10px]">Draw / Seeding Mode</label>
-                  <select
-                    value={builderForm.seeding_mode}
-                    onChange={(e) => setBuilderForm({ ...builderForm, seeding_mode: e.target.value })}
-                    className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                  >
-                    <option value="seeded">Seeded</option>
-                    <option value="random">Random Draw</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="text-dim uppercase text-[10px]">Series Length</label>
-                  <select
-                    value={builderForm.best_of}
-                    onChange={(e) => setBuilderForm({ ...builderForm, best_of: Number(e.target.value) as 1 | 3 })}
-                    className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                  >
-                    <option value={1}>Best of 1</option>
-                    <option value={3}>Best of 3</option>
-                  </select>
-                </div>
-                <label className="flex items-center gap-2 pt-5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={builderForm.third_place_match}
-                    onChange={(e) => setBuilderForm({ ...builderForm, third_place_match: e.target.checked })}
-                  />
-                  <span>Enable Third-Place Match</span>
-                </label>
-              </div>
-            ) : (
-              <div className="space-y-4 border-t border-white/10 pt-4">
-                <div className="grid gap-4 sm:grid-cols-4">
-                  <div>
-                    <label className="text-dim uppercase text-[10px]">Lobby Capacity</label>
-                    <input
-                      type="number"
-                      min="2"
-                      value={builderForm.lobby_capacity}
-                      onChange={(e) => setBuilderForm({ ...builderForm, lobby_capacity: Number(e.target.value) })}
-                      className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-dim uppercase text-[10px]">Matches / Round</label>
-                    <input
-                      type="number"
-                      min="1"
-                      value={builderForm.matches_per_round}
-                      onChange={(e) => setBuilderForm({ ...builderForm, matches_per_round: Number(e.target.value) })}
-                      className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-dim uppercase text-[10px]">Points Per Kill</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.5"
-                      value={builderForm.points_per_kill}
-                      onChange={(e) => setBuilderForm({ ...builderForm, points_per_kill: Number(e.target.value) })}
-                      className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-dim uppercase text-[10px]">Lobby Strategy</label>
-                    <select
-                      value={builderForm.allocation_strategy}
-                      onChange={(e) => setBuilderForm({ ...builderForm, allocation_strategy: e.target.value })}
-                      className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                    >
-                      <option value="balanced">Balanced</option>
-                      <option value="seeded">Seeded Snake</option>
-                      <option value="random">Random</option>
-                    </select>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className="text-dim uppercase text-[10px]">Stage Cutoffs (comma-separated top-K, e.g. 16)</label>
+                      <input
+                        value={builderForm.stage_cutoffs_csv}
+                        onChange={(e) => setBuilderForm({ ...builderForm, stage_cutoffs_csv: e.target.value })}
+                        placeholder="e.g. 16 (blank for single stage)"
+                        className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-dim uppercase text-[10px]">Placement Points Table JSON</label>
+                      <textarea
+                        rows={3}
+                        value={builderForm.points_table_json}
+                        onChange={(e) => setBuilderForm({ ...builderForm, points_table_json: e.target.value })}
+                        className="mt-1 w-full border border-white/15 bg-void p-2 text-ink outline-none"
+                      />
+                    </div>
                   </div>
                 </div>
+              )}
 
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <label className="text-dim uppercase text-[10px]">Stage Cutoffs (comma-separated top-K, e.g. 16)</label>
-                    <input
-                      value={builderForm.stage_cutoffs_csv}
-                      onChange={(e) => setBuilderForm({ ...builderForm, stage_cutoffs_csv: e.target.value })}
-                      placeholder="e.g. 16 (blank for single stage)"
-                      className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-dim uppercase text-[10px]">Placement Points Table JSON</label>
-                    <textarea
-                      rows={3}
-                      value={builderForm.points_table_json}
-                      onChange={(e) => setBuilderForm({ ...builderForm, points_table_json: e.target.value })}
-                      className="mt-1 w-full border border-white/15 bg-void p-2 text-ink outline-none"
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={actionBusy}
-              className="border border-cyan bg-cyan px-5 py-2 font-bold uppercase text-void cursor-pointer"
-            >
-              {builderMode === 'create' ? 'Create Tournament' : 'Save Configuration'}
-            </button>
-          </form>
+              <button
+                type="submit"
+                disabled={actionBusy || (builderMode === 'create' && !selectedParent)}
+                className="border border-cyan bg-cyan px-5 py-2 font-bold uppercase text-void cursor-pointer disabled:opacity-50"
+              >
+                {builderMode === 'create' ? 'Schedule Live Tournament' : 'Save Configuration'}
+              </button>
+            </form>
+          )}
         </Panel>
       )}
 

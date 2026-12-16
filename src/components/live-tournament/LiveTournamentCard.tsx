@@ -84,7 +84,7 @@ export function LiveTournamentCard({ tournament, onSelect }: LiveTournamentCardP
                   : 'border-magenta/50 bg-void/90 text-magenta'
               }`}
             >
-              {tournament.competitionFormat === 'BATTLE_ROYALE' ? 'Battle Royale' : 'Knockout'}
+              {tournament.competitionFormat === 'BATTLE_ROYALE' ? 'Battle Royale' : 'Elimination'}
             </span>
           </div>
 
@@ -122,7 +122,7 @@ export function LiveTournamentCard({ tournament, onSelect }: LiveTournamentCardP
             <div>
               <span className="block text-[10px] uppercase text-dim">Contenders</span>
               <span className="text-ink truncate block">
-                {tournament.registeredTeams} / {tournament.maxTeams} {tournament.participantFormat === 'SOLO' ? 'Players' : 'Teams'}
+                {tournament.confirmedTeamsRaw ?? tournament.registeredTeams} / {tournament.maxTeamsRaw ?? tournament.maxTeams} {tournament.participantFormat === 'SOLO' ? 'Players' : 'Teams'}
               </span>
             </div>
           </div>

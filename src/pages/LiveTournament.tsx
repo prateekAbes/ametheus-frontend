@@ -2,7 +2,6 @@ import { useState, useEffect, useMemo, useCallback } from 'react'
 import { useParams, useSearchParams, useNavigate } from 'react-router'
 import { Container, Hud } from '../components/ui'
 import {
-  getTournaments,
   getTournamentBySlug,
   normalizeTournament,
   Tournament,
@@ -66,14 +65,18 @@ function toLiveTournamentItem(t: Tournament, engineMeta?: EngineTournamentSummar
     null
 
   const confirmedTeamsRaw =
-    (t as any).confirmed_teams !== undefined && (t as any).confirmed_teams !== null
+    engineMeta?.confirmed_teams ??
+    engineMeta?.registered_teams_count ??
+    engineMeta?.registered_teams ??
+    ((t as any).confirmed_teams !== undefined && (t as any).confirmed_teams !== null
       ? Number((t as any).confirmed_teams)
       : t.registered_teams !== undefined && t.registered_teams !== null
       ? Number(t.registered_teams)
-      : null
+      : null)
 
   const maxTeamsRaw =
     engineMeta?.registration_capacity ??
+    engineMeta?.max_teams ??
     (t.max_teams !== undefined && t.max_teams !== null
       ? Number(t.max_teams)
       : (t as any).maxTeams !== undefined && (t as any).maxTeams !== null
@@ -120,52 +123,37 @@ export default function LiveTournament() {
 
   const loadListing = useCallback(async () => {
     try {
-      const [legacyList, engineLive] = await Promise.all([
-        getTournaments().catch(() => [] as Tournament[]),
-        fetchLiveTournamentsEngine().catch(() => [] as EngineTournamentSummary[]),
-      ])
-      const engineById = new Map<string, EngineTournamentSummary>()
-      for (const em of engineLive) {
-        engineById.set(em.tournament_id, em)
-        if (em.slug) engineById.set(em.slug, em)
-      }
-
-      const seenIds = new Set<string>()
-      const merged: LiveTournamentItem[] = []
-      for (const t of legacyList) {
-        const meta = engineById.get(t.id) || engineById.get(t.slug)
-        seenIds.add(t.id)
-        merged.push(toLiveTournamentItem(t, meta))
-      }
-      // Include any engine-created tournament not yet in legacyList response
-      for (const em of engineLive) {
-        if (!seenIds.has(em.tournament_id)) {
-          merged.push(
-            toLiveTournamentItem(
-              {
-                id: em.tournament_id,
-                slug: em.slug,
-                game_id: em.game_id || '',
-                game_name: em.game,
-                title: em.name,
-                prize_pool_inr: em.prize_pool || 0,
-                entry_fee_inr: em.entry_fee || 0,
-                status: em.status,
-                starts_at: em.starts_at || '',
-                max_teams: em.registration_capacity,
-                registered_teams: 0,
-                format: em.format === 'battle_royale' ? 'Battle Royale' : 'Knockout',
-                is_solo: em.team_size === 1,
-                rules: [],
-                prizes: [],
-                schedule: [],
-              } as unknown as Tournament,
-              em,
-            ),
-          )
-        }
-      }
-      setTournaments(merged)
+      const engineLive = await fetchLiveTournamentsEngine().catch(() => [] as EngineTournamentSummary[])
+      const items: LiveTournamentItem[] = engineLive.map((em) =>
+        toLiveTournamentItem(
+          {
+            id: em.tournament_id,
+            slug: em.slug,
+            game_id: em.game_id || '',
+            game_name: em.game,
+            title: em.name,
+            prize_pool_inr: em.prize_pool || 0,
+            entry_fee_inr: em.entry_fee || 0,
+            status: em.status,
+            starts_at: em.starts_at || '',
+            max_teams: em.registration_capacity ?? em.max_teams ?? 16,
+            registered_teams: em.registered_teams ?? em.registered_teams_count ?? 0,
+            confirmed_teams: em.confirmed_teams ?? em.registered_teams_count ?? 0,
+            format: em.format === 'battle_royale' ? 'Battle Royale' : 'Elimination',
+            is_solo: em.is_solo ?? em.team_size === 1,
+            participation_mode: em.participation_mode,
+            banner_url: em.banner_url || '',
+            hero_banner_url: em.hero_banner_url || undefined,
+            live_tournament_scheduled: true,
+            parent_tournament_id: em.parent_tournament_id || em.tournament_id,
+            rules: [],
+            prizes: [],
+            schedule: [],
+          } as unknown as Tournament,
+          em,
+        ),
+      )
+      setTournaments(items)
     } catch {
       setTournaments([])
     } finally {
@@ -191,13 +179,50 @@ export default function LiveTournament() {
     setLoadingDetail(true)
     setErrorDetail(null)
 
-    getTournamentBySlug(targetId)
-      .then((data) => {
+    Promise.all([
+      getTournamentBySlug(targetId).catch(() => null),
+      fetchLiveTournamentsEngine().catch(() => [] as EngineTournamentSummary[]),
+    ])
+      .then(([data, liveList]) => {
         if (!isMounted) return
-        if (data) {
-          setSelectedTournament(toLiveTournamentItem(data))
+        const engineMeta = liveList.find(
+          (em) => em.tournament_id === targetId || em.slug === targetId || em.id === targetId,
+        )
+        const isScheduled = Boolean(data?.live_tournament_scheduled || engineMeta)
+        if (data && isScheduled) {
+          setSelectedTournament(toLiveTournamentItem(data, engineMeta))
+        } else if (engineMeta) {
+          setSelectedTournament(
+            toLiveTournamentItem(
+              {
+                id: engineMeta.tournament_id,
+                slug: engineMeta.slug,
+                game_id: engineMeta.game_id || '',
+                game_name: engineMeta.game,
+                title: engineMeta.name,
+                prize_pool_inr: engineMeta.prize_pool || 0,
+                entry_fee_inr: engineMeta.entry_fee || 0,
+                status: engineMeta.status,
+                starts_at: engineMeta.starts_at || '',
+                max_teams: engineMeta.registration_capacity ?? engineMeta.max_teams ?? 16,
+                registered_teams: engineMeta.registered_teams ?? engineMeta.registered_teams_count ?? 0,
+                confirmed_teams: engineMeta.confirmed_teams ?? engineMeta.registered_teams_count ?? 0,
+                format: engineMeta.format === 'battle_royale' ? 'Battle Royale' : 'Elimination',
+                is_solo: engineMeta.is_solo ?? engineMeta.team_size === 1,
+                participation_mode: engineMeta.participation_mode,
+                banner_url: engineMeta.banner_url || '',
+                hero_banner_url: engineMeta.hero_banner_url || undefined,
+                live_tournament_scheduled: true,
+                parent_tournament_id: engineMeta.parent_tournament_id || engineMeta.tournament_id,
+                rules: [],
+                prizes: [],
+                schedule: [],
+              } as unknown as Tournament,
+              engineMeta,
+            ),
+          )
         } else {
-          setErrorDetail('Tournament not found or unverified.')
+          setErrorDetail('This tournament has not been scheduled as a Live Tournament.')
         }
       })
       .catch((err) => {

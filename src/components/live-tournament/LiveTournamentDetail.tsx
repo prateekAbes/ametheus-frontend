@@ -108,12 +108,20 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
 
   const totalTeams =
     engineTour?.registration_capacity ?? tournament.maxTeamsRaw ?? tournament.maxTeams
+  const registeredCount =
+    engineTour?.registered_teams_count ??
+    engineTour?.confirmed_teams ??
+    engineTour?.registered_teams ??
+    tournament.confirmedTeamsRaw ??
+    tournament.confirmedTeams ??
+    tournament.registeredTeams
 
   const registrationStatus = useMemo(() => {
-    return getTournamentRegistrationStatus(
-      engineTour?.status || tournament.status,
-      tournament.availableSlots
-    )
+    const rawStatus = engineTour?.status || tournament.status
+    const resolved = getTournamentRegistrationStatus(rawStatus, tournament.availableSlots)
+    // "Registration Open" must never appear on Live Tournament pages
+    if (!resolved || resolved.isOpen) return null
+    return resolved
   }, [engineTour?.status, tournament.status, tournament.availableSlots])
 
   const competitionStructureLabel = useMemo(() => {
@@ -260,11 +268,7 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
             <span className="font-mono text-xs font-bold uppercase text-ok">
               COMPLETED
             </span>
-          ) : (
-            <span className="font-mono text-xs uppercase text-dim">
-              SCHEDULED
-            </span>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -274,30 +278,28 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
           {engineTour?.name || tournament.title}
         </h1>
 
-        {(totalTeams != null || registrationStatus) && (
+        {(registeredCount != null || totalTeams != null || registrationStatus) && (
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5 font-mono text-xs sm:text-sm tracking-wide">
-            {totalTeams != null && (
+            {(registeredCount != null || totalTeams != null) && (
               <span className="text-dim uppercase">
-                <span className="font-bold text-ink">{totalTeams}</span>{' '}
-                {isSolo ? (totalTeams === 1 ? 'Player' : 'Players') : (totalTeams === 1 ? 'Team' : 'Teams')}
+                <span className="font-bold text-ink">
+                  {registeredCount != null && totalTeams != null && registeredCount !== totalTeams
+                    ? `${registeredCount} / ${totalTeams}`
+                    : (registeredCount ?? totalTeams)}
+                </span>{' '}
+                {isSolo
+                  ? ((registeredCount ?? totalTeams) === 1 ? 'Player' : 'Players')
+                  : ((registeredCount ?? totalTeams) === 1 ? 'Team' : 'Teams')}
               </span>
             )}
 
-            {totalTeams != null && registrationStatus && (
+            {(registeredCount != null || totalTeams != null) && registrationStatus && (
               <span className="text-white/20" aria-hidden="true">·</span>
             )}
 
             {registrationStatus && (
-              <span
-                className={`inline-flex items-center gap-2 uppercase font-medium ${
-                  registrationStatus.isOpen ? 'text-ok' : 'text-dim'
-                }`}
-              >
-                <span
-                  className={`size-2 rounded-full ${
-                    registrationStatus.isOpen ? 'bg-ok' : 'bg-dim'
-                  }`}
-                />
+              <span className="inline-flex items-center gap-2 uppercase font-medium text-dim">
+                <span className="size-2 rounded-full bg-dim" />
                 {registrationStatus.label}
               </span>
             )}
@@ -395,17 +397,6 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
                 </p>
               </div>
             </div>
-
-            {tournament.rules && Array.isArray(tournament.rules) && tournament.rules.length > 0 && (
-              <div className="border-t border-white/10 pt-5 space-y-3">
-                <span className="block font-mono text-xs uppercase tracking-[0.16em] text-dim">Rules</span>
-                <ul className="list-disc list-inside space-y-1.5 font-mono text-sm text-ink/85">
-                  {tournament.rules.map((rule: any, idx: number) => (
-                    <li key={idx}>{typeof rule === 'string' ? rule : rule.title || rule.name}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
           </div>
         </div>
       )}
