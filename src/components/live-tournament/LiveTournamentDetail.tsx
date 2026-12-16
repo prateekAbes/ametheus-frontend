@@ -263,6 +263,7 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
   }, [engineRounds, engineStages])
 
   const streamUrl =
+    engineTour?.broadcast?.youtube_url ??
     engineTour?.broadcast?.stream_url ??
     tournament.streamUrl ??
     (tournament as any).stream_url ??
@@ -338,8 +339,13 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
       {/* Live Broadcast & Currently Challenging HUD */}
       <LiveBroadcast
         streamUrl={streamUrl}
+        streamStatus={engineTour?.broadcast?.stream_status}
         title={engineTour?.name || tournament.title}
-        isLive={Boolean(engineTour?.broadcast?.is_live || isLive)}
+        isLive={
+          engineTour?.broadcast?.stream_status
+            ? engineTour.broadcast.stream_status === 'live'
+            : Boolean(engineTour?.broadcast?.is_live || isLive)
+        }
         featuredMatch={engineTour?.featured_match}
         isBattleRoyale={isBattleRoyale}
       />

@@ -53,10 +53,14 @@ export interface EngineFormatConfig {
   stages?: EngineStageConfig[]
 }
 
+export type EngineStreamStatus = 'not_started' | 'live' | 'paused'
+
 export interface EngineBroadcast {
+  youtube_url?: string | null
   stream_url?: string | null
-  is_live: boolean
-  overlay_enabled: boolean
+  stream_status?: EngineStreamStatus
+  is_live?: boolean
+  overlay_enabled?: boolean
   featured_match_id?: string | null
 }
 
@@ -733,6 +737,59 @@ export async function deleteEliminationMatch(
     `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/matches/${encodeURIComponent(matchId)}`,
     {
       method: 'DELETE',
+    },
+  )
+}
+
+export async function transitionLiveTournamentStatus(
+  tournamentId: string,
+  status: 'Scheduled' | 'Live' | 'Completed',
+): Promise<any> {
+  return apiClient(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    },
+  )
+}
+
+export async function updateBrLiveDeskScores(
+  tournamentId: string,
+  roundId: string,
+  standings: Array<{
+    participant_key: string
+    kills?: number
+    placement_points?: number
+    total_points?: number
+    qualified?: boolean
+    auto_compute_total?: boolean
+  }>,
+): Promise<EngineRound> {
+  return apiClient<EngineRound>(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/rounds/${encodeURIComponent(roundId)}/scores`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ standings }),
+    },
+  )
+}
+
+export async function updateEliminationLiveDeskScores(
+  tournamentId: string,
+  matchId: string,
+  payload: {
+    score_a: number
+    score_b: number
+    winner_id?: string
+    status?: string
+  },
+): Promise<EngineMatch> {
+  return apiClient<EngineMatch>(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/matches/${encodeURIComponent(matchId)}/scores`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     },
   )
 }

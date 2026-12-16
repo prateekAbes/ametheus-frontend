@@ -4,6 +4,7 @@ import type { EngineMatch } from '../../services/tournamentEngine'
 
 interface LiveBroadcastProps {
   streamUrl?: string | null
+  streamStatus?: 'not_started' | 'live' | 'paused'
   title?: string
   isLive?: boolean
   featuredMatch?: EngineMatch | null
@@ -49,12 +50,15 @@ export function getEmbedStreamUrl(rawUrl?: string | null): string | null {
 
 export function LiveBroadcast({
   streamUrl,
+  streamStatus,
   title,
   isLive,
   featuredMatch,
   isBattleRoyale,
 }: LiveBroadcastProps) {
   const embedUrl = useMemo(() => getEmbedStreamUrl(streamUrl), [streamUrl])
+  const effectiveStreamStatus: 'not_started' | 'live' | 'paused' =
+    streamStatus || (isLive ? 'live' : 'not_started')
 
   if (!embedUrl && !featuredMatch) {
     return null
@@ -71,15 +75,20 @@ export function LiveBroadcast({
         <>
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
             <div className="flex items-center gap-2.5">
-              {isLive ? (
+              {effectiveStreamStatus === 'live' ? (
                 <>
                   <Dot c="bg-live" pulse />
-                  <Hud className="text-live font-bold">LIVE STREAM</Hud>
+                  <Hud className="text-live font-bold">LIVE</Hud>
+                </>
+              ) : effectiveStreamStatus === 'paused' ? (
+                <>
+                  <Dot c="bg-warn" />
+                  <Hud className="text-warn font-bold">PAUSED</Hud>
                 </>
               ) : (
                 <>
-                  <Dot c="bg-cyan" />
-                  <Hud className="text-cyan">BROADCAST</Hud>
+                  <Dot c="bg-dim" />
+                  <Hud className="text-dim">NOT STARTED</Hud>
                 </>
               )}
               {title && (
