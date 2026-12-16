@@ -1,4 +1,4 @@
-import { apiClient, API_BASE_URL } from './apiClient'
+import { apiClient, getWebSocketTickerUrl } from './apiClient'
 
 export type EngineTournamentFormat = 'elimination' | 'battle_royale'
 
@@ -260,8 +260,7 @@ export interface EngineAuditLogEntry {
 }
 
 export function getTournamentWebSocketUrl(): string {
-  const wsBase = API_BASE_URL.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:')
-  return `${wsBase}/ws/ticker`
+  return getWebSocketTickerUrl()
 }
 
 // Public Endpoints

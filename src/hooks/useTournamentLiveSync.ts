@@ -13,8 +13,9 @@ export interface TournamentEngineWsMessage {
 }
 
 /**
- * Subscribes to /ws/ticker real-time events for a given tournament (or all tournaments when omitted).
- * Triggers `onSync` on matching events AND automatically re-syncs over REST whenever the socket reconnects.
+ * Subscribes to /api/v1/ws/ticker real-time events for a given tournament (or all tournaments when omitted).
+ * Triggers `onSync` on matching events, falls back to REST polling while WebSockets are unavailable,
+ * and automatically re-syncs over REST whenever the socket reconnects.
  */
 export function useTournamentLiveSync(
   tournamentId: string | null | undefined,
@@ -31,7 +32,25 @@ export function useTournamentLiveSync(
     let ws: WebSocket | null = null
     let pingTimer: ReturnType<typeof setInterval> | null = null
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+    let fallbackPollTimer: ReturnType<typeof setInterval> | null = null
     let hasConnectedOnce = false
+    let reconnectAttempt = 0
+
+    const stopFallbackPolling = () => {
+      if (fallbackPollTimer) {
+        clearInterval(fallbackPollTimer)
+        fallbackPollTimer = null
+      }
+    }
+
+    const startFallbackPolling = () => {
+      if (unmounted || fallbackPollTimer) return
+      fallbackPollTimer = setInterval(() => {
+        if (!unmounted) {
+          onSyncRef.current()
+        }
+      }, 8000)
+    }
 
     const cleanupSocket = () => {
       if (pingTimer) {
@@ -54,6 +73,16 @@ export function useTournamentLiveSync(
       }
     }
 
+    const scheduleReconnect = () => {
+      if (unmounted || reconnectTimer) return
+      const delayMs = Math.min(3500 * Math.pow(2, Math.min(reconnectAttempt, 2)), 14000)
+      reconnectAttempt += 1
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null
+        connect()
+      }, delayMs)
+    }
+
     const connect = () => {
       if (unmounted) return
       cleanupSocket()
@@ -61,12 +90,15 @@ export function useTournamentLiveSync(
         ws = new WebSocket(getTournamentWebSocketUrl())
       } catch {
         setWsConnected(false)
-        reconnectTimer = setTimeout(connect, 4000)
+        startFallbackPolling()
+        scheduleReconnect()
         return
       }
 
       ws.onopen = () => {
         if (unmounted) return
+        reconnectAttempt = 0
+        stopFallbackPolling()
         setWsConnected(true)
         if (hasConnectedOnce) {
           // Automatic REST recovery on reconnect
@@ -96,13 +128,15 @@ export function useTournamentLiveSync(
 
       ws.onerror = () => {
         setWsConnected(false)
+        startFallbackPolling()
       }
 
       ws.onclose = () => {
         if (unmounted) return
         setWsConnected(false)
         cleanupSocket()
-        reconnectTimer = setTimeout(connect, 3500)
+        startFallbackPolling()
+        scheduleReconnect()
       }
     }
 
@@ -112,6 +146,7 @@ export function useTournamentLiveSync(
       unmounted = true
       setWsConnected(false)
       if (reconnectTimer) clearTimeout(reconnectTimer)
+      stopFallbackPolling()
       cleanupSocket()
     }
   }, [tournamentId, enabled])

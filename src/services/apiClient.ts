@@ -16,6 +16,29 @@ function resolveApiBaseUrl(): string {
 
 export const API_BASE_URL = resolveApiBaseUrl()
 
+export const WS_TICKER_PATH = '/api/v1/ws/ticker'
+
+/**
+ * Builds the canonical WebSocket ticker URL from an API base URL.
+ */
+export function buildWebSocketTickerUrl(apiBaseUrl: string = API_BASE_URL): string {
+  const cleanBase = (apiBaseUrl || '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/api\/v1$/i, '')
+    .replace(/\/+$/, '')
+  const effectiveBase = cleanBase || 'https://api.ametheus.games'
+  const wsBase = effectiveBase.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:')
+  return `${wsBase}${WS_TICKER_PATH}`
+}
+
+/**
+ * Resolves the canonical WebSocket ticker URL against the active API_BASE_URL.
+ */
+export function getWebSocketTickerUrl(): string {
+  return buildWebSocketTickerUrl(API_BASE_URL)
+}
+
 /**
  * Resolves a media URL against the API_BASE_URL if it is a relative path.
  * Retains absolute URLs (http, https, data:, blob:).

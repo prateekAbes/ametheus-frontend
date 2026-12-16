@@ -1,4 +1,4 @@
-import { API_BASE_URL, apiClient, fetchAuthorizedBlob } from './apiClient'
+import { apiClient, fetchAuthorizedBlob, getWebSocketTickerUrl } from './apiClient'
 import {
   SAFE_INLINE_PREVIEW_IMAGE_MIMES,
   getAttachmentStatusInfo,
@@ -126,8 +126,67 @@ export async function uploadSupportAttachment(
 }
 
 export function getSupportWebSocketUrl(): string {
-  const wsBase = API_BASE_URL.replace(/^http(s?):/, 'ws$1:')
-  return `${wsBase}/api/v1/ws/ticker`
+  return getWebSocketTickerUrl()
+}
+
+/**
+ * Subscribes to live support ticket updates on the WebSocket ticker with heartbeat keepalive.
+ * Callers retain their polling interval so updates continue seamlessly if WebSockets are unavailable.
+ */
+export function subscribeSupportTicketUpdates(
+  ticketId: string,
+  onTicketUpdated: () => void,
+): () => void {
+  let ws: WebSocket | null = null
+  let pingTimer: ReturnType<typeof setInterval> | null = null
+
+  try {
+    ws = new WebSocket(getSupportWebSocketUrl())
+    ws.onopen = () => {
+      pingTimer = setInterval(() => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send('ping')
+        }
+      }, 25000)
+    }
+    ws.onmessage = (evt) => {
+      if (!evt.data || evt.data === 'pong') return
+      try {
+        const data = JSON.parse(evt.data)
+        if (data?.type === 'SUPPORT_TICKET_UPDATED' && data?.ticket_id === ticketId) {
+          onTicketUpdated()
+        }
+      } catch {
+        // Ignore non-JSON frames
+      }
+    }
+    ws.onerror = () => {
+      // Silent: caller polling interval remains active as fallback
+    }
+  } catch {
+    // Silent fallback to caller polling
+  }
+
+  return () => {
+    if (pingTimer) {
+      clearInterval(pingTimer)
+      pingTimer = null
+    }
+    if (ws) {
+      try {
+        ws.onopen = null
+        ws.onmessage = null
+        ws.onerror = null
+        ws.onclose = null
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+          ws.close()
+        }
+      } catch {
+        // Ignore close errors
+      }
+      ws = null
+    }
+  }
 }
 
 export async function openSupportAttachmentOnDemand(att: SupportAttachment): Promise<{

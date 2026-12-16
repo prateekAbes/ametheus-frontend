@@ -7,7 +7,7 @@ import {
   createSupportTicket,
   replyAsUserToSupportTicket,
   uploadSupportAttachment,
-  getSupportWebSocketUrl,
+  subscribeSupportTicketUpdates,
   getAttachmentStatusInfo,
   getThreadAttachmentsSignature,
   openSupportAttachmentOnDemand,
@@ -228,7 +228,6 @@ export default function Support() {
 
     let cancelled = false
     let syncInFlight = false
-    let ws: WebSocket | null = null
 
     const syncUserThread = async () => {
       if (cancelled || syncInFlight) return
@@ -276,17 +275,9 @@ export default function Support() {
       }
     }
 
-    try {
-      ws = new WebSocket(getSupportWebSocketUrl())
-      ws.onmessage = (evt) => {
-        try {
-          const data = JSON.parse(evt.data)
-          if (data?.type === 'SUPPORT_TICKET_UPDATED' && data?.ticket_id === threadTid) {
-            void syncUserThread()
-          }
-        } catch {}
-      }
-    } catch {}
+    const unsubscribeWs = subscribeSupportTicketUpdates(threadTid, () => {
+      void syncUserThread()
+    })
 
     const pollTimer = setInterval(() => {
       void syncUserThread()
@@ -295,11 +286,7 @@ export default function Support() {
     return () => {
       cancelled = true
       clearInterval(pollTimer)
-      if (ws) {
-        try {
-          ws.close()
-        } catch {}
-      }
+      unsubscribeWs()
     }
   }, [isSignedIn, selectedUserTicket?.id, selectedUserTicket?.ticket_id])
 

@@ -120,7 +120,7 @@ import {
   restoreSupportTicket,
   toggleArchiveSupportTicket,
   getSupportTicketDetails,
-  getSupportWebSocketUrl,
+  subscribeSupportTicketUpdates,
   getAttachmentStatusInfo,
   getThreadAttachmentsSignature,
   SAFE_INLINE_PREVIEW_IMAGE_MIMES,
@@ -745,7 +745,6 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
 
     let cancelled = false
     let syncInFlight = false
-    let ws: WebSocket | null = null
 
     const syncActiveThread = async () => {
       if (cancelled || syncInFlight) return
@@ -799,21 +798,9 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
       }
     }
 
-    try {
-      ws = new WebSocket(getSupportWebSocketUrl())
-      ws.onmessage = (evt) => {
-        try {
-          const data = JSON.parse(evt.data)
-          if (data?.type === 'SUPPORT_TICKET_UPDATED' && data?.ticket_id === threadTid) {
-            void syncActiveThread()
-          }
-        } catch {
-          // Ignore non-JSON frames
-        }
-      }
-    } catch {
-      // Fall back to silent interval polling when WebSocket is unavailable
-    }
+    const unsubscribeWs = subscribeSupportTicketUpdates(threadTid, () => {
+      void syncActiveThread()
+    })
 
     const pollTimer = setInterval(() => {
       void syncActiveThread()
@@ -822,11 +809,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
     return () => {
       cancelled = true
       clearInterval(pollTimer)
-      if (ws) {
-        try {
-          ws.close()
-        } catch {}
-      }
+      unsubscribeWs()
     }
   }, [activeTicketThread?.id, activeTicketThread?.ticket_id])
 
