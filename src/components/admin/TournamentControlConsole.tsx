@@ -16,15 +16,14 @@ import {
   fetchInheritedParticipants,
   fetchTournamentLeaderboards,
   fetchTournamentStructureEngine,
-  generateEngineStructure,
   listAdminEngineMatches,
   transitionLiveTournamentStatus,
-  updateBrLiveDeskScores,
   updateEliminationLiveDeskScores,
   updateEliminationMatch,
   updateEngineBroadcast,
   updateEngineTournament,
   updateFormatRound,
+  updateTournamentRules,
   type EligibleParentTournament,
   type EngineAuditLogEntry,
   type EngineFormatConfig,
@@ -38,6 +37,8 @@ import {
   type ParentParticipantItem,
   type RoundStandingEntry,
 } from '../../services/tournamentEngine'
+import { BrLiveDeskPanel } from './BrLiveDeskPanel'
+import { PostMatchRatingAwardPanel, type RatingCandidatePlayer } from './PostMatchRatingAwardPanel'
 
 export interface PrizePayoutPrefill {
   user_id: string
@@ -106,9 +107,23 @@ export function TournamentControlConsole({
     matches_per_round: 1,
     rounds_count: 1,
     points_per_kill: 1,
+    points_per_zone: 0,
+    quick_bonus_presets_csv: '1, 2, 4, 5, 10',
     points_table_json: DEFAULT_POINTS_JSON,
-    allocation_strategy: 'balanced',
-    stage_cutoffs_csv: '',
+    winner_rating_delta: 10,
+    mvp_rating_delta: 5,
+    most_kills_rating_delta: 5,
+  })
+
+  // Editable Scoring & Website Rating Rules state (inside Structure tab)
+  const [rulesDraft, setRulesDraft] = useState({
+    points_per_kill: 1,
+    points_per_zone: 0,
+    quick_bonus_presets_csv: '1, 2, 4, 5, 10',
+    points_table_json: DEFAULT_POINTS_JSON,
+    winner_rating_delta: 10,
+    mvp_rating_delta: 5,
+    most_kills_rating_delta: 5,
   })
 
   // Inherited Participants & Structure state
@@ -147,10 +162,10 @@ export function TournamentControlConsole({
         label: string
         room_id: string
         room_password: string
+        crown_champion: boolean
       }
     >
   >({})
-  const [structurePreview, setStructurePreview] = useState<any | null>(null)
 
   // Standalone Broadcast editor state (Zero OBS fields)
   const [bcastForm, setBcastForm] = useState<{
@@ -253,9 +268,28 @@ export function TournamentControlConsole({
           label: m.label || '',
           room_id: m.room_credentials?.room_id || '',
           room_password: m.room_credentials?.room_password || '',
+          crown_champion: Boolean(
+            struct.tournament.champion?.match_id &&
+              struct.tournament.champion.match_id === mid,
+          ),
         }
       }
       setElimMatchEdits(nextEdits)
+
+      const cfg = struct.tournament.format_config || {}
+      setRulesDraft({
+        points_per_kill: Number(cfg.points_per_kill ?? 1),
+        points_per_zone: Number(cfg.points_per_zone ?? 0),
+        quick_bonus_presets_csv: (cfg.quick_bonus_presets || [1, 2, 4, 5, 10]).join(', '),
+        points_table_json: JSON.stringify(
+          cfg.points_table || cfg.placement_points_table || JSON.parse(DEFAULT_POINTS_JSON),
+          null,
+          2,
+        ),
+        winner_rating_delta: Number(cfg.winner_rating_delta ?? 10),
+        mvp_rating_delta: Number(cfg.mvp_rating_delta ?? 5),
+        most_kills_rating_delta: Number(cfg.most_kills_rating_delta ?? 5),
+      })
 
       const b = struct.tournament.broadcast
       const rawUrl = b?.youtube_url || b?.stream_url || ''
@@ -311,8 +345,15 @@ export function TournamentControlConsole({
       team_name: row.team_name,
       username: row.username,
       roster_user_ids: row.roster_user_ids || [],
+      roster_members: row.roster_members || [],
+      is_alive: row.is_alive !== false && !row.is_eliminated,
+      is_eliminated: Boolean(row.is_eliminated),
+      placement: row.placement ?? null,
       kills: Number(row.kills || 0),
+      zones_survived: Number(row.zones_survived || 0),
+      zone_points: Number(row.zone_points || 0),
       placement_points: Number(row.placement_points || 0),
+      bonus_points: Number(row.bonus_points || 0),
       total_points: Number(row.total_points || 0),
       rank: Number(row.rank || idx + 1),
       qualified: Boolean(row.qualified),
@@ -357,20 +398,27 @@ export function TournamentControlConsole({
     setActionBusy(true)
     setBannerMsg(null)
     try {
+      const quickPresets = builderForm.quick_bonus_presets_csv
+        .split(',')
+        .map((x) => Number(x.trim()))
+        .filter((n) => Number.isFinite(n) && n > 0)
+      const sharedRatingRules = {
+        winner_rating_delta: Math.max(1, Math.trunc(Number(builderForm.winner_rating_delta) || 10)),
+        mvp_rating_delta: Math.max(1, Math.trunc(Number(builderForm.mvp_rating_delta) || 5)),
+        most_kills_rating_delta: Math.max(1, Math.trunc(Number(builderForm.most_kills_rating_delta) || 5)),
+      }
       const formatConfig: EngineFormatConfig =
         builderForm.format === 'elimination'
-          ? { third_place_match: false }
+          ? { third_place_match: false, ...sharedRatingRules }
           : {
               lobby_capacity: Number(builderForm.lobby_capacity),
               matches_per_round: Number(builderForm.matches_per_round),
               rounds_count: Number(builderForm.rounds_count),
               points_per_kill: Number(builderForm.points_per_kill),
+              points_per_zone: Number(builderForm.points_per_zone),
+              quick_bonus_presets: quickPresets.length > 0 ? quickPresets : [1, 2, 4, 5, 10],
               points_table: JSON.parse(builderForm.points_table_json),
-              allocation_strategy: builderForm.allocation_strategy,
-              stage_cutoffs: builderForm.stage_cutoffs_csv
-                .split(',')
-                .map((x) => parseInt(x.trim(), 10))
-                .filter((n) => Number.isFinite(n) && n > 0),
+              ...sharedRatingRules,
             }
 
       if (builderMode === 'create') {
@@ -421,10 +469,48 @@ export function TournamentControlConsole({
       matches_per_round: cfg.matches_per_round || 1,
       rounds_count: cfg.rounds_count || 1,
       points_per_kill: cfg.points_per_kill ?? 1,
-      points_table_json: JSON.stringify(cfg.points_table || JSON.parse(DEFAULT_POINTS_JSON), null, 2),
-      allocation_strategy: cfg.allocation_strategy || 'balanced',
-      stage_cutoffs_csv: (cfg.stage_cutoffs || []).join(', '),
+      points_per_zone: cfg.points_per_zone ?? 0,
+      quick_bonus_presets_csv: (cfg.quick_bonus_presets || [1, 2, 4, 5, 10]).join(', '),
+      points_table_json: JSON.stringify(
+        cfg.points_table || cfg.placement_points_table || JSON.parse(DEFAULT_POINTS_JSON),
+        null,
+        2,
+      ),
+      winner_rating_delta: cfg.winner_rating_delta ?? 10,
+      mvp_rating_delta: cfg.mvp_rating_delta ?? 5,
+      most_kills_rating_delta: cfg.most_kills_rating_delta ?? 5,
     })
+  }
+
+  const handleSaveRules = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!selectedTid || !structure) return
+    setActionBusy(true)
+    setBannerMsg(null)
+    try {
+      const quickPresets = rulesDraft.quick_bonus_presets_csv
+        .split(',')
+        .map((x) => Number(x.trim()))
+        .filter((n) => Number.isFinite(n) && n > 0)
+      const payload: Partial<EngineFormatConfig> = {
+        winner_rating_delta: Math.max(1, Math.trunc(Number(rulesDraft.winner_rating_delta) || 10)),
+        mvp_rating_delta: Math.max(1, Math.trunc(Number(rulesDraft.mvp_rating_delta) || 5)),
+        most_kills_rating_delta: Math.max(1, Math.trunc(Number(rulesDraft.most_kills_rating_delta) || 5)),
+      }
+      if (structure.tournament.format === 'battle_royale') {
+        payload.points_per_kill = Number(rulesDraft.points_per_kill)
+        payload.points_per_zone = Number(rulesDraft.points_per_zone)
+        payload.quick_bonus_presets = quickPresets.length > 0 ? quickPresets : [1, 2, 4, 5, 10]
+        payload.points_table = JSON.parse(rulesDraft.points_table_json)
+      }
+      await updateTournamentRules(selectedTid, payload)
+      setBannerMsg({ kind: 'ok', text: 'Pre-configured scoring & Website Leaderboard rating rules saved.' })
+      await loadSelectedTournament()
+    } catch (err: any) {
+      setBannerMsg({ kind: 'err', text: err?.message || 'Failed to save scoring rules' })
+    } finally {
+      setActionBusy(false)
+    }
   }
 
   const handleCreateRound = async (assignAllParent: boolean) => {
@@ -471,8 +557,15 @@ export function TournamentControlConsole({
         team_name: found?.team_name || k,
         username: found?.username || k,
         roster_user_ids: found?.roster_user_ids || [],
+        roster_members: found?.roster_members || [],
+        is_alive: true,
+        is_eliminated: false,
+        placement: null,
         kills: 0,
+        zones_survived: 0,
+        zone_points: 0,
         placement_points: 0,
+        bonus_points: 0,
         total_points: 0,
         rank: idx + 1,
         qualified: false,
@@ -504,33 +597,6 @@ export function TournamentControlConsole({
       await loadSelectedTournament()
     } catch (err: any) {
       setBannerMsg({ kind: 'err', text: err?.message || 'Failed to update round structure' })
-    } finally {
-      setActionBusy(false)
-    }
-  }
-
-  const handleSaveBrLiveScores = async () => {
-    if (!selectedTid || !activeRound || !roundDraft) return
-    setActionBusy(true)
-    setBannerMsg(null)
-    try {
-      const rid = activeRound.round_id || activeRound.id
-      await updateBrLiveDeskScores(
-        selectedTid,
-        rid,
-        roundDraft.standings.map((row) => ({
-          participant_key: row.participant_key,
-          kills: Number(row.kills || 0),
-          placement_points: Number(row.placement_points || 0),
-          total_points: Number(row.total_points || 0),
-          qualified: Boolean(row.qualified),
-          auto_compute_total: row.auto_compute_total !== false,
-        })),
-      )
-      setBannerMsg({ kind: 'ok', text: `Saved live scores for "${roundDraft.name}" & broadcasted update.` })
-      await loadSelectedTournament()
-    } catch (err: any) {
-      setBannerMsg({ kind: 'err', text: err?.message || 'Failed to save live scores' })
     } finally {
       setActionBusy(false)
     }
@@ -603,22 +669,6 @@ export function TournamentControlConsole({
     }
   }
 
-  const handleAutoPairElimMatches = async () => {
-    if (!selectedTid || !activeRound) return
-    setActionBusy(true)
-    setBannerMsg(null)
-    try {
-      const rid = activeRound.round_id || activeRound.id
-      const res = await createEliminationMatch(selectedTid, rid, { auto_pair: true })
-      setBannerMsg({ kind: 'ok', text: `Auto-paired ${res?.matches?.length || 0} head-to-head matches.` })
-      await loadSelectedTournament()
-    } catch (err: any) {
-      setBannerMsg({ kind: 'err', text: err?.message || 'Auto-pairing failed' })
-    } finally {
-      setActionBusy(false)
-    }
-  }
-
   const handleSaveElimMatchStructure = async (matchId: string) => {
     if (!selectedTid) return
     const draft = elimMatchEdits[matchId]
@@ -658,6 +708,7 @@ export function TournamentControlConsole({
         score_b: Number(draft.score_b),
         winner_id: draft.winner_id || '',
         status: draft.status,
+        crown_champion: Boolean(draft.crown_champion && draft.winner_id),
       })
       setBannerMsg({ kind: 'ok', text: 'Live match scores saved & broadcasted.' })
       await loadSelectedTournament()
@@ -678,30 +729,6 @@ export function TournamentControlConsole({
       await loadSelectedTournament()
     } catch (err: any) {
       setBannerMsg({ kind: 'err', text: err?.message || 'Unable to delete match' })
-    } finally {
-      setActionBusy(false)
-    }
-  }
-
-  const handleGenerateStructure = async (preview: boolean) => {
-    if (!selectedTid) return
-    setActionBusy(true)
-    setBannerMsg(null)
-    try {
-      const res = await generateEngineStructure(selectedTid, { preview })
-      if (preview) {
-        setStructurePreview(res)
-        setBannerMsg({
-          kind: 'ok',
-          text: `Generated preview: ${res.matches?.length || 0} matches across ${res.rounds?.length || 0} rounds.`,
-        })
-      } else {
-        setStructurePreview(null)
-        setBannerMsg({ kind: 'ok', text: `Committed tournament structure (${res.matches?.length || 0} matches saved).` })
-        await loadSelectedTournament()
-      }
-    } catch (err: any) {
-      setBannerMsg({ kind: 'err', text: err?.message || 'Structure generation failed.' })
     } finally {
       setActionBusy(false)
     }
@@ -761,7 +788,6 @@ export function TournamentControlConsole({
             value={selectedTid}
             onChange={(e) => {
               setSelectedTid(e.target.value)
-              setStructurePreview(null)
             }}
             className="border border-white/15 bg-surface px-3 py-2 text-ink outline-none min-w-[240px]"
           >
@@ -1013,145 +1039,30 @@ export function TournamentControlConsole({
                 )}
               </div>
 
-              {/* SCORE-ONLY VIEW: BATTLE ROYALE */}
-              {isBr && roundDraft && (
-                <div className="space-y-4">
-                  <div className="overflow-x-auto border border-white/10 bg-void">
-                    <table className="w-full text-left">
-                      <thead>
-                        <tr className="border-b border-white/10 bg-surface/50 text-dim text-[11px]">
-                          <th className="p-2.5">RANK</th>
-                          <th className="p-2.5">{structure.tournament.is_solo ? 'PLAYER' : 'TEAM'}</th>
-                          <th className="p-2.5">KILLS</th>
-                          <th className="p-2.5">PLACEMENT PTS</th>
-                          <th className="p-2.5">TOTAL PTS</th>
-                          <th className="p-2.5 text-center">QUALIFIED</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-white/5">
-                        {roundDraft.standings.length === 0 ? (
-                          <tr>
-                            <td colSpan={6} className="p-6 text-center text-dim">
-                              No participants assigned to {roundDraft.name}. Assign participants in Structure tab.
-                            </td>
-                          </tr>
-                        ) : (
-                          roundDraft.standings.map((row) => {
-                            const ppk = Number(structure.tournament.format_config?.points_per_kill ?? 1)
-                            return (
-                              <tr key={row.participant_key} className="hover:bg-white/[0.02]">
-                                <td className="p-2.5 font-bold text-cyan">#{row.rank}</td>
-                                <td className="p-2.5 font-bold text-ink">
-                                  {row.team_name}
-                                  {row.username && row.username !== row.team_name && (
-                                    <span className="ml-1.5 text-[10px] font-normal text-dim">({row.username})</span>
-                                  )}
-                                </td>
-                                <td className="p-2.5">
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    value={row.kills}
-                                    onChange={(e) => {
-                                      const kills = Number(e.target.value) || 0
-                                      const total = Math.round((kills * ppk + Number(row.placement_points || 0)) * 100) / 100
-                                      setRoundDraft({
-                                        ...roundDraft,
-                                        standings: roundDraft.standings.map((s) =>
-                                          s.participant_key === row.participant_key
-                                            ? { ...s, kills, total_points: total, auto_compute_total: true }
-                                            : s,
-                                        ),
-                                      })
-                                    }}
-                                    className="w-20 border border-white/15 bg-surface px-2 py-1 text-ink outline-none"
-                                  />
-                                </td>
-                                <td className="p-2.5">
-                                  <input
-                                    type="number"
-                                    step="0.5"
-                                    value={row.placement_points}
-                                    onChange={(e) => {
-                                      const placement_points = Number(e.target.value) || 0
-                                      const total = Math.round((Number(row.kills || 0) * ppk + placement_points) * 100) / 100
-                                      setRoundDraft({
-                                        ...roundDraft,
-                                        standings: roundDraft.standings.map((s) =>
-                                          s.participant_key === row.participant_key
-                                            ? { ...s, placement_points, total_points: total, auto_compute_total: true }
-                                            : s,
-                                        ),
-                                      })
-                                    }}
-                                    className="w-24 border border-white/15 bg-surface px-2 py-1 text-ink outline-none"
-                                  />
-                                </td>
-                                <td className="p-2.5">
-                                  <input
-                                    type="number"
-                                    step="0.5"
-                                    value={row.total_points}
-                                    onChange={(e) => {
-                                      const total_points = Number(e.target.value) || 0
-                                      setRoundDraft({
-                                        ...roundDraft,
-                                        standings: roundDraft.standings.map((s) =>
-                                          s.participant_key === row.participant_key
-                                            ? { ...s, total_points, auto_compute_total: false }
-                                            : s,
-                                        ),
-                                      })
-                                    }}
-                                    className="w-24 border border-white/15 bg-surface px-2 py-1 font-bold text-ok outline-none"
-                                  />
-                                </td>
-                                <td className="p-2.5 text-center">
-                                  <input
-                                    type="checkbox"
-                                    checked={row.qualified}
-                                    onChange={(e) =>
-                                      setRoundDraft({
-                                        ...roundDraft,
-                                        standings: roundDraft.standings.map((s) =>
-                                          s.participant_key === row.participant_key
-                                            ? { ...s, qualified: e.target.checked }
-                                            : s,
-                                        ),
-                                      })
-                                    }
-                                    className="accent-ok cursor-pointer"
-                                  />
-                                </td>
-                              </tr>
-                            )
-                          })
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {roundDraft.standings.length > 0 && (
-                    <div className="flex justify-end">
-                      <button
-                        type="button"
-                        disabled={actionBusy}
-                        onClick={handleSaveBrLiveScores}
-                        className="border border-cyan bg-cyan px-5 py-2 font-bold uppercase text-void hover:brightness-110 cursor-pointer disabled:opacity-50"
-                      >
-                        Save Live Scores
-                      </button>
-                    </div>
-                  )}
-                </div>
+              {/* HIGH-SPEED SOLO-ADMIN LIVE DESK: BATTLE ROYALE */}
+              {isBr && roundDraft && activeRound && (
+                <BrLiveDeskPanel
+                  tournamentId={selectedTid}
+                  isSolo={Boolean(structure.tournament.is_solo)}
+                  formatConfig={structure.tournament.format_config || {}}
+                  round={activeRound}
+                  standings={roundDraft.standings}
+                  actionBusy={actionBusy}
+                  onBusyChange={setActionBusy}
+                  onStandingsChange={(nextStandings) =>
+                    setRoundDraft((prev) => (prev ? { ...prev, standings: nextStandings } : prev))
+                  }
+                  onReload={loadSelectedTournament}
+                  onMessage={(msg) => setBannerMsg(msg)}
+                />
               )}
 
-              {/* SCORE-ONLY VIEW: ELIMINATION */}
+              {/* LIVE DESK: ELIMINATION */}
               {!isBr && (
-                <div className="space-y-3">
+                <div className="space-y-4">
                   {activeRoundMatches.length === 0 ? (
                     <div className="border border-dashed border-white/15 bg-void p-8 text-center text-dim">
-                      No matches in {activeRound?.name || 'this round'}. Add or pair matches in the Structure tab.
+                      No matches in {activeRound?.name || 'this round'}. Add manual matches in the Structure tab.
                     </div>
                   ) : (
                     activeRoundMatches.map((m) => {
@@ -1165,6 +1076,39 @@ export function TournamentControlConsole({
                         })
                       const nameA = m.participants?.[0]?.team_name || 'TBD'
                       const nameB = m.is_bye ? 'BYE' : m.participants?.[1]?.team_name || 'TBD'
+
+                      // Build rating candidates from both competitors' squad/solo rosters
+                      const matchCandidates: RatingCandidatePlayer[] = []
+                      const seenCands = new Set<string>()
+                      for (const p of m.participants || []) {
+                        const isWinPart = Boolean(
+                          m.winner_participant_id && p.participant_id === m.winner_participant_id,
+                        )
+                        const members =
+                          p.roster_members && p.roster_members.length > 0
+                            ? p.roster_members
+                            : [
+                                {
+                                  user_id: p.user_id,
+                                  username: p.username || p.team_name,
+                                  display_name: p.team_name || p.username,
+                                  kills: 0,
+                                },
+                              ]
+                        for (const rm of members) {
+                          if (!rm.user_id || seenCands.has(rm.user_id)) continue
+                          seenCands.add(rm.user_id)
+                          matchCandidates.push({
+                            player_id: rm.user_id,
+                            username: rm.username,
+                            display_name: rm.display_name || rm.username,
+                            team_name: p.team_name,
+                            participant_key:
+                              p.participant_key || (p.team_id ? `team:${p.team_id}` : `user:${p.user_id}`),
+                            is_winner: isWinPart,
+                          })
+                        }
+                      }
 
                       return (
                         <div key={mid} className="border border-white/15 bg-void p-4 space-y-3">
@@ -1216,19 +1160,19 @@ export function TournamentControlConsole({
                                 onClick={() => handleSaveElimLiveScores(mid)}
                                 className="w-full border border-cyan bg-cyan px-3 py-2 font-bold uppercase text-void hover:brightness-110 cursor-pointer disabled:opacity-50"
                               >
-                                Save Score
+                                Save &amp; Broadcast
                               </button>
                             </div>
                           </div>
 
                           {!m.is_bye && (
-                            <div className="grid gap-3 sm:grid-cols-2 pt-1 border-t border-white/5">
+                            <div className="grid gap-3 sm:grid-cols-3 pt-1 border-t border-white/5 items-end">
                               <div>
                                 <label className="text-dim uppercase text-[10px]">Match Status</label>
                                 <select
                                   value={draft.status}
                                   onChange={(e) => setDraft({ status: e.target.value })}
-                                  className="mt-1 w-full border border-white/15 bg-surface px-2 py-1 text-ink outline-none"
+                                  className="mt-1 w-full border border-white/15 bg-surface px-2 py-1.5 text-ink outline-none"
                                 >
                                   <option value="Scheduled">Scheduled</option>
                                   <option value="Live">Live</option>
@@ -1240,14 +1184,42 @@ export function TournamentControlConsole({
                                 <select
                                   value={draft.winner_id}
                                   onChange={(e) => setDraft({ winner_id: e.target.value })}
-                                  className="mt-1 w-full border border-white/15 bg-surface px-2 py-1 text-ink outline-none"
+                                  className="mt-1 w-full border border-white/15 bg-surface px-2 py-1.5 text-ink outline-none"
                                 >
                                   <option value="">— Pending —</option>
                                   {draft.competitor_a_id && <option value={draft.competitor_a_id}>{nameA}</option>}
                                   {draft.competitor_b_id && <option value={draft.competitor_b_id}>{nameB}</option>}
                                 </select>
                               </div>
+                              <label className="flex items-center gap-2 pb-1.5 text-[11px] text-ink cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  disabled={!draft.winner_id}
+                                  checked={Boolean(draft.crown_champion)}
+                                  onChange={(e) => setDraft({ crown_champion: e.target.checked })}
+                                  className="accent-ok cursor-pointer disabled:opacity-40"
+                                />
+                                <span>Crown Winner as Tournament Champion</span>
+                              </label>
                             </div>
+                          )}
+
+                          {!m.is_bye && (
+                            <PostMatchRatingAwardPanel
+                              tournamentId={selectedTid}
+                              format="elimination"
+                              formatConfig={structure.tournament.format_config || {}}
+                              roundId={m.round_id}
+                              matchId={mid}
+                              contextLabel={m.label || `Match ${m.match_number}`}
+                              isCompleted={(m.status || '').toLowerCase() === 'completed'}
+                              candidates={matchCandidates}
+                              onAwardSuccess={(text) => {
+                                setBannerMsg({ kind: 'ok', text })
+                                loadSelectedTournament()
+                              }}
+                              onAwardError={(text) => setBannerMsg({ kind: 'err', text })}
+                            />
                           )}
                         </div>
                       )
@@ -1298,16 +1270,156 @@ export function TournamentControlConsole({
                       No confirmed participants found on parent tournament.
                     </div>
                   ) : (
-                    <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto border border-white/10 bg-void p-3">
-                      {inheritedParticipants.map((p) => (
-                        <span key={p.participant_key} className="border border-white/10 bg-surface px-2.5 py-1 text-[11px] text-ink">
-                          {p.team_name}
-                          {p.username && p.username !== p.team_name ? ` (${p.username})` : ''}
-                        </span>
-                      ))}
+                    <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto border border-white/10 bg-void p-3">
+                      {inheritedParticipants.map((p) => {
+                        const members = p.roster_members || []
+                        return (
+                          <div
+                            key={p.participant_key}
+                            className="border border-white/10 bg-surface px-2.5 py-1.5 text-[11px] text-ink"
+                          >
+                            <span className="font-bold">{p.team_name}</span>
+                            {p.is_solo && p.username && p.username !== p.team_name && (
+                              <span className="ml-1 text-dim">({p.username})</span>
+                            )}
+                            {!p.is_solo && members.length > 0 && (
+                              <span className="ml-1.5 text-[10px] text-dim">
+                                [{members.map((m) => `@${m.username}`).join(', ')}]
+                              </span>
+                            )}
+                          </div>
+                        )
+                      })}
                     </div>
                   )}
                 </div>
+              </Panel>
+
+              {/* Pre-Configured Match Scoring & Website Leaderboard Rating Rules */}
+              <Panel className="p-5 space-y-4">
+                <div className="border-b border-white/10 pb-3">
+                  <Hud className="text-ok">TOURNAMENT RULES &amp; LEADERBOARD RATING PRESETS</Hud>
+                  <h4 className="mt-1 font-display text-lg font-black uppercase text-ink">
+                    Pre-Configured Scoring &amp; Website Leaderboard Rating Presets
+                  </h4>
+                  <p className="text-dim mt-0.5">
+                    Configure scoring weights and default Website Leaderboard Rating deltas once here; Live Desk uses them automatically.
+                  </p>
+                </div>
+
+                <form onSubmit={handleSaveRules} className="space-y-4">
+                  {isBr && (
+                    <div className="grid gap-4 sm:grid-cols-12">
+                      <div className="sm:col-span-2">
+                        <label className="text-dim uppercase text-[10px]">Points / Kill</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.5"
+                          value={rulesDraft.points_per_kill}
+                          onChange={(e) =>
+                            setRulesDraft({ ...rulesDraft, points_per_kill: Number(e.target.value) })
+                          }
+                          className="mt-1 w-full border border-white/15 bg-void px-2.5 py-2 text-ink outline-none"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="text-dim uppercase text-[10px]">Points / Zone</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.5"
+                          value={rulesDraft.points_per_zone}
+                          onChange={(e) =>
+                            setRulesDraft({ ...rulesDraft, points_per_zone: Number(e.target.value) })
+                          }
+                          className="mt-1 w-full border border-white/15 bg-void px-2.5 py-2 text-ink outline-none"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="text-dim uppercase text-[10px]">Quick Bonus Presets</label>
+                        <input
+                          value={rulesDraft.quick_bonus_presets_csv}
+                          onChange={(e) =>
+                            setRulesDraft({ ...rulesDraft, quick_bonus_presets_csv: e.target.value })
+                          }
+                          placeholder="1, 2, 4, 5, 10"
+                          className="mt-1 w-full border border-white/15 bg-void px-2.5 py-2 text-ink outline-none"
+                        />
+                      </div>
+                      <div className="sm:col-span-5">
+                        <label className="text-dim uppercase text-[10px]">
+                          Placement Points Table (Rank -&gt; Pts JSON)
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={rulesDraft.points_table_json}
+                          onChange={(e) =>
+                            setRulesDraft({ ...rulesDraft, points_table_json: e.target.value })
+                          }
+                          className="mt-1 w-full border border-white/15 bg-void px-2.5 py-1.5 text-ink outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid gap-4 sm:grid-cols-4 items-end border-t border-white/10 pt-3">
+                    <div>
+                      <label className="text-dim uppercase text-[10px]">Winner +Rating (Global)</label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={rulesDraft.winner_rating_delta}
+                        onChange={(e) =>
+                          setRulesDraft({
+                            ...rulesDraft,
+                            winner_rating_delta: Math.max(1, parseInt(e.target.value, 10) || 1),
+                          })
+                        }
+                        className="mt-1 w-full border border-white/15 bg-void px-2.5 py-2 text-ink outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-dim uppercase text-[10px]">MVP +Rating (Global)</label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={rulesDraft.mvp_rating_delta}
+                        onChange={(e) =>
+                          setRulesDraft({
+                            ...rulesDraft,
+                            mvp_rating_delta: Math.max(1, parseInt(e.target.value, 10) || 1),
+                          })
+                        }
+                        className="mt-1 w-full border border-white/15 bg-void px-2.5 py-2 text-ink outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-dim uppercase text-[10px]">Most Kills +Rating</label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={rulesDraft.most_kills_rating_delta}
+                        onChange={(e) =>
+                          setRulesDraft({
+                            ...rulesDraft,
+                            most_kills_rating_delta: Math.max(1, parseInt(e.target.value, 10) || 1),
+                          })
+                        }
+                        className="mt-1 w-full border border-white/15 bg-void px-2.5 py-2 text-ink outline-none"
+                      />
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={actionBusy}
+                        className="w-full border border-ok bg-ok px-4 py-2 font-bold uppercase text-void hover:brightness-110 cursor-pointer disabled:opacity-50"
+                      >
+                        Save Scoring &amp; Rating Rules
+                      </button>
+                    </div>
+                  </div>
+                </form>
               </Panel>
 
               {/* Format-Specific Structure Builder */}
@@ -1534,44 +1646,12 @@ export function TournamentControlConsole({
               ) : (
                 <div className="space-y-6">
                   <Panel className="p-5 space-y-5">
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
-                      <div>
-                        <Hud className="text-cyan">ELIMINATION — ROUNDS &amp; 2-SLOT MATCHUPS</Hud>
-                        <h4 className="mt-1 font-display text-lg font-black uppercase text-ink">
-                          Configure Bracket Rounds &amp; Head-to-Head Pairings
-                        </h4>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          disabled={actionBusy}
-                          onClick={() => handleGenerateStructure(true)}
-                          className="border border-cyan px-3 py-1.5 uppercase text-cyan hover:bg-cyan/10 cursor-pointer disabled:opacity-50"
-                        >
-                          Preview Full Bracket
-                        </button>
-                        <button
-                          type="button"
-                          disabled={actionBusy}
-                          onClick={() => handleGenerateStructure(false)}
-                          className="border border-ok bg-ok px-3 py-1.5 font-bold uppercase text-void hover:brightness-110 cursor-pointer disabled:opacity-50"
-                        >
-                          Auto-Generate Full Bracket
-                        </button>
-                      </div>
+                    <div className="border-b border-white/10 pb-3">
+                      <Hud className="text-cyan">ELIMINATION — 100% MANUAL ROUNDS &amp; 2-SLOT MATCHUPS</Hud>
+                      <h4 className="mt-1 font-display text-lg font-black uppercase text-ink">
+                        Manual Bracket Rounds &amp; Head-to-Head Matchups
+                      </h4>
                     </div>
-
-                    {structurePreview && (
-                      <div className="border border-white/10 bg-void p-4 space-y-1">
-                        <div className="text-cyan font-bold uppercase">
-                          Bracket Preview — {structurePreview.participant_count} Participants
-                        </div>
-                        <div className="text-dim">
-                          Rounds: {structurePreview.rounds?.length || 0} · Matches: {structurePreview.matches?.length || 0}
-                          {structurePreview.bye_count ? ` · Byes: ${structurePreview.bye_count}` : ''}
-                        </div>
-                      </div>
-                    )}
 
                     {/* Add Round */}
                     <div className="flex flex-wrap items-end gap-2 border border-white/10 bg-void/60 p-3">
@@ -1580,7 +1660,7 @@ export function TournamentControlConsole({
                         <input
                           value={newRoundName}
                           onChange={(e) => setNewRoundName(e.target.value)}
-                          placeholder={`e.g. Round ${(structure.rounds?.length || 0) + 1} / Semi-finals`}
+                          placeholder={`e.g. Qualifiers 1, Semi-finals, Final`}
                           className="mt-1 w-full border border-white/15 bg-surface px-2.5 py-2 text-ink outline-none"
                         />
                       </div>
@@ -1596,7 +1676,7 @@ export function TournamentControlConsole({
 
                     {(structure.rounds || []).length === 0 ? (
                       <div className="border border-dashed border-white/15 bg-void p-8 text-center text-dim">
-                        No Elimination rounds yet. Add a Round or use Auto-Generate Full Bracket above.
+                        No Elimination rounds yet. Create your first manual Round above.
                       </div>
                     ) : (
                       <>
@@ -1657,14 +1737,6 @@ export function TournamentControlConsole({
                               </div>
 
                               <div className="flex flex-wrap gap-2">
-                                <button
-                                  type="button"
-                                  disabled={actionBusy || inheritedParticipants.length === 0}
-                                  onClick={handleAutoPairElimMatches}
-                                  className="border border-white/25 px-3 py-1.5 uppercase text-ink hover:border-cyan cursor-pointer disabled:opacity-50"
-                                >
-                                  Auto-Pair Matches
-                                </button>
                                 <button
                                   type="button"
                                   disabled={actionBusy}
@@ -1750,7 +1822,7 @@ export function TournamentControlConsole({
 
                             {activeRoundMatches.length === 0 ? (
                               <div className="border border-dashed border-white/15 bg-void p-6 text-center text-dim">
-                                No matches inside {activeRound.name} yet. Add a 2-slot match or Auto-Pair above.
+                                No matches inside {activeRound.name} yet. Manually add Match 1 above.
                               </div>
                             ) : (
                               <div className="space-y-3">
@@ -2142,11 +2214,7 @@ export function TournamentControlConsole({
                 </select>
               </div>
 
-              {builderForm.format === 'elimination' ? (
-                <div className="border-t border-white/10 pt-3 text-dim">
-                  Elimination tournaments organize rounds and strictly 2-competitor head-to-head matches using inherited parent participants.
-                </div>
-              ) : (
+              {builderForm.format === 'battle_royale' && (
                 <div className="space-y-4 border-t border-white/10 pt-4">
                   <div className="grid gap-4 sm:grid-cols-4">
                     <div>
@@ -2156,16 +2224,6 @@ export function TournamentControlConsole({
                         min="2"
                         value={builderForm.lobby_capacity}
                         onChange={(e) => setBuilderForm({ ...builderForm, lobby_capacity: Number(e.target.value) })}
-                        className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-dim uppercase text-[10px]">Matches / Round</label>
-                      <input
-                        type="number"
-                        min="1"
-                        value={builderForm.matches_per_round}
-                        onChange={(e) => setBuilderForm({ ...builderForm, matches_per_round: Number(e.target.value) })}
                         className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
                       />
                     </div>
@@ -2181,41 +2239,93 @@ export function TournamentControlConsole({
                       />
                     </div>
                     <div>
-                      <label className="text-dim uppercase text-[10px]">Lobby Strategy</label>
-                      <select
-                        value={builderForm.allocation_strategy}
-                        onChange={(e) => setBuilderForm({ ...builderForm, allocation_strategy: e.target.value })}
+                      <label className="text-dim uppercase text-[10px]">Points Per Zone</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        value={builderForm.points_per_zone}
+                        onChange={(e) => setBuilderForm({ ...builderForm, points_per_zone: Number(e.target.value) })}
                         className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                      >
-                        <option value="balanced">Balanced</option>
-                        <option value="seeded">Seeded Snake</option>
-                        <option value="random">Random</option>
-                      </select>
+                      />
+                    </div>
+                    <div>
+                      <label className="text-dim uppercase text-[10px]">Quick Bonus Presets</label>
+                      <input
+                        value={builderForm.quick_bonus_presets_csv}
+                        onChange={(e) =>
+                          setBuilderForm({ ...builderForm, quick_bonus_presets_csv: e.target.value })
+                        }
+                        placeholder="1, 2, 4, 5, 10"
+                        className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
+                      />
                     </div>
                   </div>
 
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div>
-                      <label className="text-dim uppercase text-[10px]">Stage Cutoffs (comma-separated top-K, e.g. 16)</label>
-                      <input
-                        value={builderForm.stage_cutoffs_csv}
-                        onChange={(e) => setBuilderForm({ ...builderForm, stage_cutoffs_csv: e.target.value })}
-                        placeholder="e.g. 16 (blank for single stage)"
-                        className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-dim uppercase text-[10px]">Placement Points Table JSON</label>
-                      <textarea
-                        rows={3}
-                        value={builderForm.points_table_json}
-                        onChange={(e) => setBuilderForm({ ...builderForm, points_table_json: e.target.value })}
-                        className="mt-1 w-full border border-white/15 bg-void p-2 text-ink outline-none"
-                      />
-                    </div>
+                  <div>
+                    <label className="text-dim uppercase text-[10px]">Placement Points Table JSON</label>
+                    <textarea
+                      rows={3}
+                      value={builderForm.points_table_json}
+                      onChange={(e) => setBuilderForm({ ...builderForm, points_table_json: e.target.value })}
+                      className="mt-1 w-full border border-white/15 bg-void p-2 text-ink outline-none"
+                    />
                   </div>
                 </div>
               )}
+
+              <div className="space-y-2 border-t border-white/10 pt-4">
+                <span className="block text-ok uppercase text-[10px] font-bold">
+                  Pre-Configured Website Leaderboard Rating Presets (Both Formats)
+                </span>
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <div>
+                    <label className="text-dim uppercase text-[10px]">Winner +Rating</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={builderForm.winner_rating_delta}
+                      onChange={(e) =>
+                        setBuilderForm({
+                          ...builderForm,
+                          winner_rating_delta: Math.max(1, parseInt(e.target.value, 10) || 1),
+                        })
+                      }
+                      className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-dim uppercase text-[10px]">MVP +Rating</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={builderForm.mvp_rating_delta}
+                      onChange={(e) =>
+                        setBuilderForm({
+                          ...builderForm,
+                          mvp_rating_delta: Math.max(1, parseInt(e.target.value, 10) || 1),
+                        })
+                      }
+                      className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-dim uppercase text-[10px]">Most Kills +Rating</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={builderForm.most_kills_rating_delta}
+                      onChange={(e) =>
+                        setBuilderForm({
+                          ...builderForm,
+                          most_kills_rating_delta: Math.max(1, parseInt(e.target.value, 10) || 1),
+                        })
+                      }
+                      className="mt-1 w-full border border-white/15 bg-void p-2.5 text-ink outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
 
               <button
                 type="submit"

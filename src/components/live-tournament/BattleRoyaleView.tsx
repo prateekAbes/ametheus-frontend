@@ -110,9 +110,13 @@ export function BattleRoyaleView({
         teamName: r.team_name || r.username,
         username: r.username,
         kills: r.kills ?? 0,
+        zonesSurvived: r.zones_survived ?? 0,
+        zonePoints: r.zone_points ?? 0,
         placementPoints: r.placement_points ?? 0,
+        bonusPoints: r.bonus_points ?? 0,
         totalPoints: r.total_points ?? 0,
         qualified: Boolean(r.qualified),
+        isAlive: r.is_alive !== false && !r.is_eliminated,
       }))
     }
     return fallbackStandings.map((r, idx) => ({
@@ -121,9 +125,13 @@ export function BattleRoyaleView({
       teamName: r.team_name || r.username,
       username: r.username,
       kills: r.total_eliminations ?? 0,
+      zonesSurvived: 0,
+      zonePoints: 0,
       placementPoints: r.total_placement_points ?? 0,
+      bonusPoints: r.total_bonus_points ?? 0,
       totalPoints: r.total_points ?? 0,
       qualified: r.qualification_status === 'qualified' || r.qualification_status === 'champion',
+      isAlive: !r.is_eliminated,
     }))
   }, [directRoundStandings, fallbackStandings])
 
@@ -168,11 +176,22 @@ export function BattleRoyaleView({
               )}
             </div>
 
-            {currentLeader && (
-              <div className="font-mono text-xs text-dim">
-                Leader:{' '}
-                <strong className="text-ink">{currentLeader.teamName}</strong>{' '}
-                <span className="text-cyan font-bold">({currentLeader.totalPoints} pts)</span>
+            {(currentLeader || selectedRound?.top_fragger) && (
+              <div className="flex flex-wrap items-center gap-4 font-mono text-xs text-dim">
+                {currentLeader && (
+                  <span>
+                    Leader: <strong className="text-ink">{currentLeader.teamName}</strong>{' '}
+                    <span className="text-cyan font-bold">({currentLeader.totalPoints} pts)</span>
+                  </span>
+                )}
+                {selectedRound?.top_fragger && (
+                  <span>
+                    Most Kills:{' '}
+                    <strong className="text-warn">
+                      {selectedRound.top_fragger.display_name} ({selectedRound.top_fragger.kills})
+                    </strong>
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -218,7 +237,9 @@ export function BattleRoyaleView({
                     <th className="p-3.5 w-16">Rank</th>
                     <th className="p-3.5">{isSolo ? 'Player' : 'Team'}</th>
                     <th className="p-3.5 text-center">Kills</th>
+                    <th className="p-3.5 text-center">Zones</th>
                     <th className="p-3.5 text-center">Placement Pts</th>
+                    <th className="p-3.5 text-center">Bonus</th>
                     <th className="p-3.5 text-center">Total Pts</th>
                     <th className="p-3.5 text-right">Status</th>
                   </tr>
@@ -245,17 +266,23 @@ export function BattleRoyaleView({
                         )}
                       </td>
                       <td className="p-3.5 text-center text-ink">{row.kills}</td>
+                      <td className="p-3.5 text-center text-dim">{row.zonePoints || row.zonesSurvived}</td>
                       <td className="p-3.5 text-center text-dim">{row.placementPoints}</td>
+                      <td className="p-3.5 text-center text-dim">{row.bonusPoints}</td>
                       <td className="p-3.5 text-center font-display text-sm font-black text-cyan">
                         {row.totalPoints}
                       </td>
                       <td className="p-3.5 text-right">
                         <span
                           className={`uppercase text-[11px] ${
-                            row.qualified ? 'text-ok font-bold' : 'text-dim'
+                            row.qualified
+                              ? 'text-ok font-bold'
+                              : row.isAlive
+                              ? 'text-ok/80'
+                              : 'text-live/80'
                           }`}
                         >
-                          {row.qualified ? 'Qualified' : 'In Lobby'}
+                          {row.qualified ? 'Qualified' : row.isAlive ? 'Alive' : 'Eliminated'}
                         </span>
                       </td>
                     </tr>

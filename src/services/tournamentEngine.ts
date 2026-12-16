@@ -46,11 +46,18 @@ export interface EngineFormatConfig {
   matches_per_round?: number
   rounds_count?: number
   points_table?: Record<string, number>
+  placement_points_table?: Record<string, number>
   points_per_kill?: number
+  points_per_zone?: number
+  quick_bonus_presets?: number[]
   tiebreakers?: string[]
   allocation_strategy?: 'random' | 'balanced' | 'seeded' | string
   stage_cutoffs?: number[]
   stages?: EngineStageConfig[]
+  // Website Leaderboard Rating Presets (Both formats)
+  winner_rating_delta?: number
+  mvp_rating_delta?: number
+  most_kills_rating_delta?: number
 }
 
 export type EngineStreamStatus = 'not_started' | 'live' | 'paused'
@@ -70,6 +77,7 @@ export interface EngineChampion {
   username?: string
   participant_id?: string
   team_id?: string
+  match_id?: string
   name?: string
   id?: string
 }
@@ -89,6 +97,37 @@ export interface EngineStage {
   allocation_strategy: string
 }
 
+export interface RosterMember {
+  user_id: string
+  username: string
+  display_name: string
+  kills?: number
+}
+
+export interface TopFraggerSummary {
+  user_id: string
+  username: string
+  display_name: string
+  team_name: string
+  participant_key: string
+  kills: number
+}
+
+export interface RatingAwardRecord {
+  award_id: string
+  tournament_id: string
+  round_id?: string | null
+  match_id?: string | null
+  player_id: string
+  username?: string
+  delta: number
+  role_tag: string
+  reason?: string
+  previous_rating?: number
+  new_rating?: number
+  created_at?: string
+}
+
 export interface RoundStandingEntry {
   participant_key: string
   user_id: string
@@ -96,12 +135,21 @@ export interface RoundStandingEntry {
   team_name: string
   username: string
   roster_user_ids?: string[]
+  roster_members?: RosterMember[]
+  is_alive?: boolean
+  is_eliminated?: boolean
+  placement?: number | null
   kills: number
+  zones_survived?: number
+  zone_points?: number
   placement_points: number
+  bonus_points?: number
   total_points: number
   rank: number
   qualified: boolean
   auto_compute_total?: boolean
+  auto_compute_placement?: boolean
+  sync_kills_from_roster?: boolean
 }
 
 export interface ParentParticipantItem {
@@ -109,6 +157,7 @@ export interface ParentParticipantItem {
   team_id?: string | null
   user_id: string
   roster_user_ids: string[]
+  roster_members?: RosterMember[]
   team_name: string
   username: string
   is_solo?: boolean
@@ -128,6 +177,7 @@ export interface EngineRound {
   notes?: string | null
   participants?: ParentParticipantItem[]
   standings?: RoundStandingEntry[]
+  top_fragger?: TopFraggerSummary | null
   matches?: EngineMatch[]
 }
 
@@ -142,6 +192,7 @@ export interface EngineParticipant {
   slot: string | number
   user_id: string
   roster_user_ids: string[]
+  roster_members?: RosterMember[]
   team_id?: string | null
   team_name: string
   username: string
@@ -757,14 +808,7 @@ export async function transitionLiveTournamentStatus(
 export async function updateBrLiveDeskScores(
   tournamentId: string,
   roundId: string,
-  standings: Array<{
-    participant_key: string
-    kills?: number
-    placement_points?: number
-    total_points?: number
-    qualified?: boolean
-    auto_compute_total?: boolean
-  }>,
+  standings: Array<Partial<RoundStandingEntry> & { participant_key: string }>,
 ): Promise<EngineRound> {
   return apiClient<EngineRound>(
     `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/rounds/${encodeURIComponent(roundId)}/scores`,
@@ -783,12 +827,83 @@ export async function updateEliminationLiveDeskScores(
     score_b: number
     winner_id?: string
     status?: string
+    crown_champion?: boolean
   },
 ): Promise<EngineMatch> {
   return apiClient<EngineMatch>(
     `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/matches/${encodeURIComponent(matchId)}/scores`,
     {
       method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function updateTournamentRules(
+  tournamentId: string,
+  rules: Partial<EngineFormatConfig>,
+): Promise<{ status: string; tournament_id: string; format: string; format_config: EngineFormatConfig }> {
+  return apiClient(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/rules`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(rules),
+    },
+  )
+}
+
+export async function applyBrRoundBulkAction(
+  tournamentId: string,
+  roundId: string,
+  payload: {
+    action:
+      | 'increment_zone'
+      | 'increment_kill'
+      | 'add_bonus'
+      | 'set_eliminated'
+      | 'set_alive'
+      | 'set_placement'
+      | 'player_kill'
+    participant_keys?: string[]
+    delta?: number
+    player_user_id?: string
+    placement?: number | null
+  },
+): Promise<EngineRound> {
+  return apiClient<EngineRound>(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/rounds/${encodeURIComponent(roundId)}/bulk-action`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function fetchTournamentRatingAwards(
+  tournamentId: string,
+  params?: { round_id?: string; match_id?: string },
+): Promise<{ tournament_id: string; awards: RatingAwardRecord[] }> {
+  const sp = new URLSearchParams()
+  if (params?.round_id) sp.set('round_id', params.round_id)
+  if (params?.match_id) sp.set('match_id', params.match_id)
+  const qs = sp.toString() ? `?${sp.toString()}` : ''
+  return apiClient(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/rating-awards${qs}`,
+  )
+}
+
+export async function awardWebsiteRatings(
+  tournamentId: string,
+  payload: {
+    round_id?: string
+    match_id?: string
+    awards: Array<{ player_id: string; delta: number; role_tag: string; reason?: string }>
+  },
+): Promise<{ status: string; tournament_id: string; round_id?: string | null; match_id?: string | null; awards: RatingAwardRecord[] }> {
+  return apiClient(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/rating-awards`,
+    {
+      method: 'POST',
       body: JSON.stringify(payload),
     },
   )
