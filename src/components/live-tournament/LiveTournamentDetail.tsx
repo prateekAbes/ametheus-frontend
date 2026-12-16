@@ -168,6 +168,17 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
     return mapBackendKnockoutRounds(rawRounds, tournament.lifecycleStatus)
   }, [isBattleRoyale, engineMatches.length, tournament])
 
+  const visibleTabs = useMemo(
+    () => (isBattleRoyale ? DETAIL_TABS.filter((t) => t !== 'MATCHES') : [...DETAIL_TABS]),
+    [isBattleRoyale],
+  )
+
+  useEffect(() => {
+    if (isBattleRoyale && activeTab === 'MATCHES') {
+      setActiveTab('OVERVIEW')
+    }
+  }, [isBattleRoyale, activeTab])
+
   const effectiveChampion = engineTour?.champion || tournament.champion
 
   const finalStandings: FinalStandingRecord[] = useMemo(() => {
@@ -182,6 +193,23 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
         wins: row.wins,
         isChampion: row.rank === 1,
       }))
+    }
+    if (isBattleRoyale && engineRounds.length > 0) {
+      const latestWithStandings = [...engineRounds]
+        .sort((a, b) => (b.round_number || 0) - (a.round_number || 0))
+        .find((r) => Array.isArray(r.standings) && r.standings.length > 0)
+      if (latestWithStandings?.standings) {
+        return latestWithStandings.standings.map((st, idx) => ({
+          rank: st.rank || idx + 1,
+          participantId: st.participant_key || st.user_id,
+          participantName: st.team_name || st.username,
+          isSolo,
+          totalPoints: st.total_points,
+          kills: st.kills,
+          wins: (st.rank || idx + 1) === 1 ? 1 : 0,
+          isChampion: (st.rank || idx + 1) === 1,
+        }))
+      }
     }
     const rawList =
       engineTour?.final_results ||
@@ -328,7 +356,7 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
       {/* Navigation Tabs: Overview | Matches | Results | History */}
       <div className="border-b border-white/10 pb-px">
         <div className="no-scrollbar flex gap-2 overflow-x-auto">
-          {DETAIL_TABS.map((tName) => (
+          {visibleTabs.map((tName) => (
             <button
               key={tName}
               type="button"

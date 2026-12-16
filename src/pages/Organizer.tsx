@@ -1419,7 +1419,7 @@ export default function Organizer() {
                             5. {currentPartMode === 'SOLO' ? 'Max Players' : 'Max Teams'} <span className="text-cyan">*</span>
                           </Hud>
                           <span className="text-[10px] text-dim font-mono">
-                            {currentPartMode === 'SOLO' ? 'Individual Competitors' : currentPartMode === 'DUO' ? '2-Player Teams' : '4-Player Squads'}
+                            {currentPartMode === 'SOLO' ? 'Individual Competitors' : currentPartMode === 'DUO' ? '2-Player Teams' : 'Squad'}
                           </span>
                         </div>
                         <input

@@ -21,7 +21,12 @@ interface BattleRoyaleViewProps {
   onInspectMatch?: (match: EngineMatch) => void
 }
 
-type LeaderboardScope = 'overall' | 'round' | 'match'
+function getBoxFreeStatusClass(status: string): string {
+  const s = (status || '').toLowerCase()
+  if (s === 'live') return 'text-live font-bold'
+  if (s === 'completed' || s === 'approved') return 'text-ok font-bold'
+  return 'text-dim'
+}
 
 export function BattleRoyaleView({
   tournamentId,
@@ -29,48 +34,65 @@ export function BattleRoyaleView({
   rounds = [],
   tournamentStatus,
   confirmedParticipants = [],
-  engineStages = [],
+  engineStages: _engineStages = [],
   engineRounds = [],
   engineMatches = [],
-  onInspectMatch,
+  onInspectMatch: _onInspectMatch,
 }: BattleRoyaleViewProps) {
-  const hasEngineData = Boolean(tournamentId && (engineRounds.length > 0 || engineMatches.length > 0))
+  const sortedRounds = useMemo(
+    () => [...engineRounds].sort((a, b) => (a.round_number || 0) - (b.round_number || 0)),
+    [engineRounds],
+  )
+  const hasEngineData = Boolean(tournamentId && (sortedRounds.length > 0 || engineMatches.length > 0))
 
-  const [scope, setScope] = useState<LeaderboardScope>('overall')
   const [selectedRoundId, setSelectedRoundId] = useState<string>('')
-  const [selectedMatchId, setSelectedMatchId] = useState<string>('')
-  const [standings, setStandings] = useState<EngineStandingRow[]>([])
+  const [fallbackStandings, setFallbackStandings] = useState<EngineStandingRow[]>([])
   const [loadingBoard, setLoadingBoard] = useState(false)
 
-  // Keep valid default selections when rounds/matches arrive
+  // Select Live round first or Round 1 by default
   useEffect(() => {
-    if (engineRounds.length > 0 && !selectedRoundId) {
-      setSelectedRoundId(engineRounds[0].round_id)
+    if (sortedRounds.length === 0) {
+      setSelectedRoundId('')
+      return
     }
-  }, [engineRounds, selectedRoundId])
+    setSelectedRoundId((prev) => {
+      if (prev && sortedRounds.some((r) => (r.round_id || r.id) === prev)) return prev
+      const liveFirst = sortedRounds.find((r) => (r.status || '').toLowerCase() === 'live') || sortedRounds[0]
+      return liveFirst.round_id || liveFirst.id
+    })
+  }, [sortedRounds])
 
+  const selectedRound = useMemo(
+    () => sortedRounds.find((r) => (r.round_id || r.id) === selectedRoundId) || sortedRounds[0] || null,
+    [sortedRounds, selectedRoundId],
+  )
+
+  const directRoundStandings = useMemo(() => {
+    if (!selectedRound || !Array.isArray(selectedRound.standings)) return []
+    return [...selectedRound.standings].sort((a, b) => {
+      if (a.rank && b.rank && a.rank !== b.rank) return a.rank - b.rank
+      if ((b.total_points || 0) !== (a.total_points || 0)) return (b.total_points || 0) - (a.total_points || 0)
+      return (b.kills || 0) - (a.kills || 0)
+    })
+  }, [selectedRound])
+
+  // Fetch leaderboard fallback only when round standings aren't directly embedded (e.g. legacy match scoring)
   useEffect(() => {
-    if (engineMatches.length > 0 && !selectedMatchId) {
-      const liveFirst = engineMatches.find((m) => m.status === 'Live') || engineMatches[0]
-      setSelectedMatchId(liveFirst.match_id || liveFirst.id)
+    if (!hasEngineData || !tournamentId || directRoundStandings.length > 0) {
+      setFallbackStandings([])
+      return
     }
-  }, [engineMatches, selectedMatchId])
-
-  // Fetch scoped leaderboard from unified backend
-  useEffect(() => {
-    if (!hasEngineData || !tournamentId) return
     let active = true
     setLoadingBoard(true)
     fetchTournamentLeaderboards(tournamentId, {
-      scope,
-      round_id: scope === 'round' ? selectedRoundId : undefined,
-      match_id: scope === 'match' ? selectedMatchId : undefined,
+      scope: selectedRound ? 'round' : 'overall',
+      round_id: selectedRound ? selectedRound.round_id || selectedRound.id : undefined,
     })
       .then((res) => {
-        if (active) setStandings(Array.isArray(res.standings) ? res.standings : [])
+        if (active) setFallbackStandings(Array.isArray(res.standings) ? res.standings : [])
       })
       .catch(() => {
-        if (active) setStandings([])
+        if (active) setFallbackStandings([])
       })
       .finally(() => {
         if (active) setLoadingBoard(false)
@@ -78,16 +100,34 @@ export function BattleRoyaleView({
     return () => {
       active = false
     }
-  }, [hasEngineData, tournamentId, scope, selectedRoundId, selectedMatchId, engineMatches])
+  }, [hasEngineData, tournamentId, directRoundStandings.length, selectedRound, engineMatches])
 
-  // Active live lobbies for Teams Alive strip
-  const activeLiveLobbies = useMemo(() => {
-    return engineMatches.filter((m) => m.status === 'Live')
-  }, [engineMatches])
+  const activeRows = useMemo(() => {
+    if (directRoundStandings.length > 0) {
+      return directRoundStandings.map((r, idx) => ({
+        key: r.participant_key || r.user_id || String(idx),
+        rank: r.rank || idx + 1,
+        teamName: r.team_name || r.username,
+        username: r.username,
+        kills: r.kills ?? 0,
+        placementPoints: r.placement_points ?? 0,
+        totalPoints: r.total_points ?? 0,
+        qualified: Boolean(r.qualified),
+      }))
+    }
+    return fallbackStandings.map((r, idx) => ({
+      key: r.participant_id || r.user_id || String(idx),
+      rank: r.rank || idx + 1,
+      teamName: r.team_name || r.username,
+      username: r.username,
+      kills: r.total_eliminations ?? 0,
+      placementPoints: r.total_placement_points ?? 0,
+      totalPoints: r.total_points ?? 0,
+      qualified: r.qualification_status === 'qualified' || r.qualification_status === 'champion',
+    }))
+  }, [directRoundStandings, fallbackStandings])
 
-  const currentLeader = standings[0]
-
-  // Legacy fallback round helpers
+  const currentLeader = activeRows[0]
   const currentLegacyRound = useMemo(() => {
     return (
       rounds.find((r) => r.status === 'LIVE') ||
@@ -95,118 +135,80 @@ export function BattleRoyaleView({
     )
   }, [rounds, tournamentStatus])
 
-  const participantLabel = isSolo ? 'Solo Contenders' : 'Squads'
+  const participantLabel = isSolo ? 'Players' : 'Teams'
 
   if (hasEngineData) {
     return (
-      <div className="space-y-8">
-        {/* Live Lobby Telemetry Strip */}
-        {(activeLiveLobbies.length > 0 || currentLeader) && (
-          <section className="border border-white/10 bg-surface/60 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 font-mono text-xs">
-            <div className="flex flex-wrap items-center gap-4">
-              {activeLiveLobbies.map((m) => {
-                const alive = (m.participants || []).filter((p) => !p.is_eliminated).length
-                const total = (m.participants || []).length
-                return (
-                  <button
-                    key={m.match_id || m.id}
-                    type="button"
-                    onClick={() => onInspectMatch && onInspectMatch(m)}
-                    className="flex items-center gap-2 text-left hover:text-cyan transition-colors cursor-pointer"
-                  >
-                    <Dot c="bg-live" pulse />
-                    <span className="font-bold text-ink">{m.label}:</span>
-                    <span className="text-cyan font-bold">{alive}/{total} Teams Alive</span>
-                  </button>
-                )
-              })}
-            </div>
-
-            {currentLeader && (
-              <div className="text-dim">
-                Current Leader:{' '}
-                <strong className="text-ink">{currentLeader.team_name}</strong>{' '}
-                <span className="text-cyan font-bold">({currentLeader.total_points} pts)</span>
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* Scoped Leaderboard Switcher (Match / Round / Overall) */}
+      <div className="space-y-6">
+        {/* Format-Driven Round Selector Tabs (Zero Sub-Match Cards) */}
         <section className="border border-white/10 bg-surface/40 p-5 sm:p-6 space-y-5">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-white/10 pb-4">
             <div className="space-y-1">
               <h3 className="font-display text-xl sm:text-2xl font-black uppercase text-ink">
-                Battle Royale Standings
+                {selectedRound ? selectedRound.name : 'Battle Royale Standings'}
               </h3>
-              <p className="font-mono text-xs text-dim">
-                Switch between single-lobby results, round aggregates, and overall tournament rankings.
-              </p>
+              {selectedRound && (
+                <div className="flex flex-wrap items-center gap-3 font-mono text-xs text-dim">
+                  <span className={`uppercase ${getBoxFreeStatusClass(selectedRound.status)}`}>
+                    {selectedRound.status}
+                  </span>
+                  {selectedRound.lobby_capacity && (
+                    <>
+                      <span>·</span>
+                      <span>Lobby Capacity: {selectedRound.lobby_capacity}</span>
+                    </>
+                  )}
+                  {selectedRound.notes && (
+                    <>
+                      <span>·</span>
+                      <span className="text-ink/80">{selectedRound.notes}</span>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-              {(['match', 'round', 'overall'] as LeaderboardScope[]).map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => setScope(s)}
-                  className={`border px-3.5 py-1.5 uppercase transition-colors cursor-pointer ${
-                    scope === s
-                      ? 'border-cyan bg-cyan text-void font-bold'
-                      : 'border-white/10 bg-surface text-dim hover:text-ink'
-                  }`}
-                >
-                  {s === 'match' ? 'Match Leaderboard' : s === 'round' ? 'Round Leaderboard' : 'Overall Standings'}
-                </button>
-              ))}
-            </div>
+            {currentLeader && (
+              <div className="font-mono text-xs text-dim">
+                Leader:{' '}
+                <strong className="text-ink">{currentLeader.teamName}</strong>{' '}
+                <span className="text-cyan font-bold">({currentLeader.totalPoints} pts)</span>
+              </div>
+            )}
           </div>
 
-          {/* Scope sub-selectors */}
-          {scope === 'round' && engineRounds.length > 0 && (
+          {sortedRounds.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-              <span className="text-dim uppercase">Select Round:</span>
-              <select
-                value={selectedRoundId}
-                onChange={(e) => setSelectedRoundId(e.target.value)}
-                className="border border-white/15 bg-void px-3 py-1.5 text-ink outline-none"
-              >
-                {engineRounds.map((r) => {
-                  const st = engineStages.find((s) => s.stage_id === r.stage_id)
-                  return (
-                    <option key={r.round_id} value={r.round_id}>
-                      {st ? `${st.name} — ` : ''}{r.name}
-                    </option>
-                  )
-                })}
-              </select>
-            </div>
-          )}
-
-          {scope === 'match' && engineMatches.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-              <span className="text-dim uppercase">Select Lobby:</span>
-              <select
-                value={selectedMatchId}
-                onChange={(e) => setSelectedMatchId(e.target.value)}
-                className="border border-white/15 bg-void px-3 py-1.5 text-ink outline-none"
-              >
-                {engineMatches.map((m) => (
-                  <option key={m.match_id || m.id} value={m.match_id || m.id}>
-                    {m.label} ({m.status})
-                  </option>
-                ))}
-              </select>
+              {sortedRounds.map((r) => {
+                const rid = r.round_id || r.id
+                const active = rid === (selectedRound?.round_id || selectedRound?.id)
+                const isLive = (r.status || '').toLowerCase() === 'live'
+                return (
+                  <button
+                    key={rid}
+                    type="button"
+                    onClick={() => setSelectedRoundId(rid)}
+                    className={`border px-3.5 py-2 uppercase transition-colors cursor-pointer flex items-center gap-2 ${
+                      active
+                        ? 'border-cyan bg-cyan text-void font-bold'
+                        : 'border-white/10 bg-void text-dim hover:text-ink'
+                    }`}
+                  >
+                    {isLive && <Dot c={active ? 'bg-void' : 'bg-live'} pulse />}
+                    <span>{r.name}</span>
+                  </button>
+                )
+              })}
             </div>
           )}
 
           {loadingBoard ? (
             <div className="border border-white/10 bg-void/60 p-8 text-center font-mono text-xs text-dim">
-              CALCULATING OFFICIAL STANDINGS...
+              CALCULATING LOBBY STANDINGS...
             </div>
-          ) : standings.length === 0 ? (
+          ) : activeRows.length === 0 ? (
             <div className="border border-dashed border-white/10 bg-void/50 p-8 text-center font-mono text-xs text-dim">
-              No approved Battle Royale results recorded for this scope yet.
+              No lobby standings recorded for {selectedRound?.name || 'this round'} yet.
             </div>
           ) : (
             <div className="overflow-x-auto border border-white/10 bg-void">
@@ -214,116 +216,67 @@ export function BattleRoyaleView({
                 <thead>
                   <tr className="border-b border-white/10 bg-surface/50 uppercase text-dim text-[11px]">
                     <th className="p-3.5 w-16">Rank</th>
-                    <th className="p-3.5">{isSolo ? 'Contender' : 'Squad'}</th>
-                    <th className="p-3.5 text-center">Matches</th>
-                    <th className="p-3.5 text-center">Eliminations</th>
+                    <th className="p-3.5">{isSolo ? 'Player' : 'Team'}</th>
+                    <th className="p-3.5 text-center">Kills</th>
                     <th className="p-3.5 text-center">Placement Pts</th>
                     <th className="p-3.5 text-center">Total Pts</th>
                     <th className="p-3.5 text-right">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
-                  {standings.map((row) => {
-                    const qStatus = row.qualification_status
-                    return (
-                      <tr
-                        key={row.user_id}
-                        className={row.rank === 1 ? 'bg-cyan/5 hover:bg-cyan/10' : 'hover:bg-white/[0.02]'}
-                      >
-                        <td className="p-3.5 font-bold text-cyan">#{row.rank}</td>
-                        <td className="p-3.5">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`size-2 rounded-full shrink-0 ${
-                                row.is_eliminated ? 'bg-dim' : 'bg-ok'
-                              }`}
-                              title={row.is_eliminated ? 'Eliminated' : 'Active / Survived'}
-                            />
-                            <span className="font-display text-sm font-bold uppercase text-ink">
-                              {row.team_name}
-                            </span>
-                          </div>
-                          <div className="pl-4 text-[11px] text-dim">{row.username}</div>
-                        </td>
-                        <td className="p-3.5 text-center text-dim">{row.matches_played}</td>
-                        <td className="p-3.5 text-center text-ink">{row.total_eliminations}</td>
-                        <td className="p-3.5 text-center text-dim">{row.total_placement_points}</td>
-                        <td className="p-3.5 text-center font-display text-sm font-black text-cyan">
-                          {row.total_points}
-                        </td>
-                        <td className="p-3.5 text-right">
-                          <span
-                            className={`uppercase text-[11px] ${
-                              qStatus === 'champion' || qStatus === 'qualified'
-                                ? 'text-ok font-bold'
-                                : qStatus === 'eliminated' || row.is_eliminated
-                                ? 'text-live'
-                                : 'text-dim'
-                            }`}
-                          >
-                            {qStatus === 'champion'
-                              ? 'Champion'
-                              : qStatus === 'qualified'
-                              ? 'Qualified'
-                              : qStatus === 'eliminated' || row.is_eliminated
-                              ? 'Eliminated'
-                              : 'Active'}
-                          </span>
-                        </td>
-                      </tr>
-                    )
-                  })}
+                  {activeRows.map((row) => (
+                    <tr
+                      key={row.key}
+                      className={
+                        row.rank === 1
+                          ? 'bg-cyan/5 hover:bg-cyan/10'
+                          : row.qualified
+                          ? 'bg-ok/[0.03] hover:bg-white/[0.02]'
+                          : 'hover:bg-white/[0.02]'
+                      }
+                    >
+                      <td className="p-3.5 font-bold text-cyan">#{row.rank}</td>
+                      <td className="p-3.5">
+                        <div className="font-display text-sm font-bold uppercase text-ink">
+                          {row.teamName}
+                        </div>
+                        {row.username && row.username !== row.teamName && (
+                          <div className="text-[11px] text-dim">{row.username}</div>
+                        )}
+                      </td>
+                      <td className="p-3.5 text-center text-ink">{row.kills}</td>
+                      <td className="p-3.5 text-center text-dim">{row.placementPoints}</td>
+                      <td className="p-3.5 text-center font-display text-sm font-black text-cyan">
+                        {row.totalPoints}
+                      </td>
+                      <td className="p-3.5 text-right">
+                        <span
+                          className={`uppercase text-[11px] ${
+                            row.qualified ? 'text-ok font-bold' : 'text-dim'
+                          }`}
+                        >
+                          {row.qualified ? 'Qualified' : 'In Lobby'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
           )}
         </section>
-
-        {/* Stages & Lobbies Directory */}
-        {engineStages.length > 0 && (
-          <section className="space-y-4">
-            <h4 className="font-display text-lg font-black uppercase text-ink">
-              Stages &amp; Lobby Allocations
-            </h4>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {engineMatches.map((m) => (
-                <button
-                  key={m.match_id || m.id}
-                  type="button"
-                  onClick={() => onInspectMatch && onInspectMatch(m)}
-                  className="text-left border border-white/10 bg-surface/40 p-4 space-y-2 hover:border-cyan/40 transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center justify-between font-mono text-xs">
-                    <span className="font-bold text-cyan">{m.label}</span>
-                    <span
-                      className={`uppercase text-[11px] ${
-                        m.status === 'Live' ? 'text-live font-bold' : m.status === 'Approved' ? 'text-ok font-bold' : 'text-dim'
-                      }`}
-                    >
-                      {m.status}
-                    </span>
-                  </div>
-                  <div className="font-mono text-xs text-dim">
-                    {m.participants?.length || 0} {participantLabel} assigned
-                    {m.map_name ? ` · Map: ${m.map_name}` : ''}
-                  </div>
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
       </div>
     )
   }
 
-  // Legacy fallback Battle Royale rendering (without hardcoded mocks)
+  // Empty or legacy pre-round view without sub-match cards
   return (
     <div className="space-y-8">
       {rounds.length === 0 ? (
         <div className="border border-dashed border-white/15 bg-void p-10 text-center space-y-2">
           <Hud className="text-dim">NO ROUNDS SCHEDULED</Hud>
           <p className="text-xs text-dim font-mono max-w-md mx-auto">
-            Round schedules and lobby results will appear here once configured.
+            Round schedules and lobby standings will appear here once configured.
           </p>
         </div>
       ) : (

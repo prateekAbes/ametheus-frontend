@@ -7127,7 +7127,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                                 {currentPartMode === 'SOLO' ? 'Max Players' : 'Max Teams'} <span className="text-cyan">*</span>
                               </label>
                               <span className="text-[10px] text-dim font-mono">
-                                {currentPartMode === 'SOLO' ? 'Individual Competitors' : currentPartMode === 'DUO' ? '2-Player Teams' : '4-Player Squads'}
+                                {currentPartMode === 'SOLO' ? 'Individual Competitors' : currentPartMode === 'DUO' ? '2-Player Teams' : 'Squad'}
                               </span>
                             </div>
                             <input
@@ -7522,7 +7522,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                                 {currentPartMode === 'SOLO' ? 'Max Players' : 'Max Teams'}
                               </label>
                               <span className="text-[10px] text-dim font-mono">
-                                {currentPartMode === 'SOLO' ? 'Individual Competitors' : currentPartMode === 'DUO' ? '2-Player Teams' : '4-Player Squads'}
+                                {currentPartMode === 'SOLO' ? 'Individual Competitors' : currentPartMode === 'DUO' ? '2-Player Teams' : 'Squad'}
                               </span>
                             </div>
                             <input
@@ -7873,7 +7873,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                     {[
                       { key: 'SOLO', label: 'Solo', desc: '1v1 Individual' },
                       { key: 'DUO', label: 'Duo', desc: '2 Players' },
-                      { key: 'SQUAD', label: 'Squad', desc: '4 Players' },
+                      { key: 'SQUAD', label: 'Squad', desc: '' },
                     ].map((m) => {
                       const isSelected = (newGame.supported_game_modes || []).includes(m.key)
                       return (
@@ -7899,7 +7899,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                           />
                           <div>
                             <span className="font-bold text-ink block">{m.label}</span>
-                            <span className="text-[10px] text-dim block">{m.desc}</span>
+                            {m.desc && <span className="text-[10px] text-dim block">{m.desc}</span>}
                           </div>
                         </label>
                       )
@@ -8007,7 +8007,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                     {[
                       { key: 'SOLO', label: 'Solo', desc: '1v1 Individual' },
                       { key: 'DUO', label: 'Duo', desc: '2 Players' },
-                      { key: 'SQUAD', label: 'Squad', desc: '4 Players' },
+                      { key: 'SQUAD', label: 'Squad', desc: '' },
                     ].map((m) => {
                       const currentModes = (editingGame.supported_game_modes || (editingGame as any).supportedGameModes || []).map((x: string) => x.toUpperCase().trim())
                       const isSelected = currentModes.includes(m.key)
@@ -8033,7 +8033,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
                           />
                           <div>
                             <span className="font-bold text-ink block">{m.label}</span>
-                            <span className="text-[10px] text-dim block">{m.desc}</span>
+                            {m.desc && <span className="text-[10px] text-dim block">{m.desc}</span>}
                           </div>
                         </label>
                       )

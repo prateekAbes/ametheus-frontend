@@ -14,7 +14,8 @@ export interface LiveTournamentItem extends NormalizedTournament {
   maxTeamsRaw?: number | null
   streamUrl?: string | null
   currentlyChallenging?: {
-    match_id: string
+    match_id?: string
+    round_id?: string
     label: string
     status: string
     summary: string

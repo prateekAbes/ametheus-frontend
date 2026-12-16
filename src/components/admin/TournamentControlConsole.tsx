@@ -4,11 +4,17 @@ import type { Game } from '../../services/games'
 import type { Tournament } from '../../services/tournaments'
 import { useTournamentLiveSync } from '../../hooks/useTournamentLiveSync'
 import {
+  advanceRoundCompetitors,
   approveEngineMatchResult,
+  createEliminationMatch,
   createEngineTournament,
+  createFormatRound,
+  deleteEliminationMatch,
+  deleteFormatRound,
   fetchAdminLiveTournaments,
   fetchEligibleLiveParentTournaments,
   fetchEngineAuditLogs,
+  fetchInheritedParticipants,
   fetchTournamentLeaderboards,
   fetchTournamentStructureEngine,
   generateEngineStructure,
@@ -16,18 +22,23 @@ import {
   overrideEngineMatchResult,
   submitEngineMatchResult,
   transitionEngineMatchStatus,
+  updateEliminationMatch,
   updateEngineAssignments,
   updateEngineBroadcast,
   updateEngineLiveTelemetry,
   updateEngineTournament,
+  updateFormatRound,
   type EligibleParentTournament,
   type EngineAuditLogEntry,
   type EngineFormatConfig,
   type EngineMatch,
+  type EngineRound,
   type EngineStandingRow,
   type EngineStructureResponse,
   type EngineTournamentFormat,
   type EngineTournamentSummary,
+  type ParentParticipantItem,
+  type RoundStandingEntry,
 } from '../../services/tournamentEngine'
 
 export interface PrizePayoutPrefill {
@@ -79,9 +90,8 @@ export function TournamentControlConsole({
   // Builder / Configurator state (Two-Phase Extension: inherits parent metadata automatically)
   const [builderMode, setBuilderMode] = useState<'edit' | 'create'>('create')
   const [builderForm, setBuilderForm] = useState({
-    format: 'elimination' as EngineTournamentFormat,
-    third_place_match: false,
-    lobby_capacity: 16,
+    format: 'battle_royale' as EngineTournamentFormat,
+    lobby_capacity: 25,
     matches_per_round: 1,
     rounds_count: 1,
     points_per_kill: 1,
@@ -89,6 +99,47 @@ export function TournamentControlConsole({
     allocation_strategy: 'balanced',
     stage_cutoffs_csv: '',
   })
+
+  // Format-driven Rounds & Elimination Matches state
+  const [inheritedParticipants, setInheritedParticipants] = useState<ParentParticipantItem[]>([])
+  const [selectedRoundId, setSelectedRoundId] = useState<string>('')
+  const [newRoundName, setNewRoundName] = useState('')
+  const [newRoundCapacity, setNewRoundCapacity] = useState<string>('')
+  const [newRoundNotes, setNewRoundNotes] = useState('')
+  const [roundDraft, setRoundDraft] = useState<{
+    name: string
+    status: string
+    lobby_capacity: number
+    notes: string
+    participant_keys: string[]
+    standings: RoundStandingEntry[]
+  } | null>(null)
+  const [advanceTopN, setAdvanceTopN] = useState<string>('')
+  const [newElimMatch, setNewElimMatch] = useState({
+    competitor_a_id: '',
+    competitor_b_id: '',
+    is_bye: false,
+    label: '',
+    status: 'Scheduled',
+  })
+  const [elimMatchEdits, setElimMatchEdits] = useState<
+    Record<
+      string,
+      {
+        status: string
+        score_a: number
+        score_b: number
+        winner_id: string
+        competitor_a_id: string
+        competitor_b_id: string
+        is_bye: boolean
+        label: string
+        room_id: string
+        room_password: string
+        stream_url: string
+      }
+    >
+  >({})
 
   // Structure preview state
   const [structurePreview, setStructurePreview] = useState<any | null>(null)
@@ -158,17 +209,54 @@ export function TournamentControlConsole({
       return
     }
     try {
-      const [struct, admM, lb, logs] = await Promise.all([
+      const [struct, admM, lb, logs, inheritedRes] = await Promise.all([
         fetchTournamentStructureEngine(selectedTid),
         listAdminEngineMatches(selectedTid),
         fetchTournamentLeaderboards(selectedTid, { scope: 'overall' }).catch(() => null),
         fetchEngineAuditLogs(selectedTid, 100).catch(() => []),
+        fetchInheritedParticipants(selectedTid).catch(() => null),
       ])
       setStructure(struct)
       const ms = admM?.matches || []
       setAdminMatches(ms)
       setStandings(lb?.standings || [])
       setAuditLogs(logs)
+      setInheritedParticipants(inheritedRes?.participants || struct.tournament.participants || [])
+
+      const roundsList = struct.rounds || []
+      setSelectedRoundId((prev) =>
+        prev && roundsList.some((r) => (r.round_id || r.id) === prev)
+          ? prev
+          : roundsList[0]?.round_id || roundsList[0]?.id || '',
+      )
+
+      const nextEdits: Record<string, any> = {}
+      for (const m of ms) {
+        const mid = m.match_id || m.id
+        const pA = m.participants?.find((p) => p.slot === 'slot_a') || m.participants?.[0]
+        const pB = m.participants?.find((p) => p.slot === 'slot_b') || m.participants?.[1]
+        const keyA = pA?.participant_key || (pA?.team_id ? `team:${pA.team_id}` : pA?.user_id ? `user:${pA.user_id}` : '')
+        const keyB = pB?.participant_key || (pB?.team_id ? `team:${pB.team_id}` : pB?.user_id ? `user:${pB.user_id}` : '')
+        let wKey = ''
+        if (m.winner_participant_id) {
+          if (pA && pA.participant_id === m.winner_participant_id) wKey = keyA
+          else if (pB && pB.participant_id === m.winner_participant_id) wKey = keyB
+        }
+        nextEdits[mid] = {
+          status: m.status || 'Scheduled',
+          score_a: Number(m.score_a ?? 0),
+          score_b: Number(m.score_b ?? 0),
+          winner_id: wKey,
+          competitor_a_id: keyA,
+          competitor_b_id: keyB,
+          is_bye: Boolean(m.is_bye),
+          label: m.label || '',
+          room_id: m.room_credentials?.room_id || '',
+          room_password: m.room_credentials?.room_password || '',
+          stream_url: (m as any).stream_url || '',
+        }
+      }
+      setElimMatchEdits(nextEdits)
 
       setBcastForm({
         stream_url: struct.tournament.broadcast?.stream_url || '',
@@ -232,6 +320,55 @@ export function TournamentControlConsole({
     [adminMatches],
   )
 
+  useEffect(() => {
+    if (selectedParent?.default_lobby_capacity && builderMode === 'create') {
+      setBuilderForm((prev) => ({
+        ...prev,
+        lobby_capacity: selectedParent.default_lobby_capacity || prev.lobby_capacity,
+      }))
+    }
+  }, [selectedParent, builderMode])
+
+  const activeRound: EngineRound | null = useMemo(() => {
+    const rounds = structure?.rounds || []
+    return rounds.find((r) => (r.round_id || r.id) === selectedRoundId) || rounds[0] || null
+  }, [structure, selectedRoundId])
+
+  useEffect(() => {
+    if (!activeRound) {
+      setRoundDraft(null)
+      return
+    }
+    const defaultCap =
+      activeRound.lobby_capacity ||
+      structure?.tournament.default_lobby_capacity ||
+      structure?.tournament.format_config?.lobby_capacity ||
+      (structure?.tournament.is_solo ? 100 : 25)
+    const stRows: RoundStandingEntry[] = (activeRound.standings || []).map((row, idx) => ({
+      participant_key: row.participant_key,
+      user_id: row.user_id,
+      team_id: row.team_id,
+      team_name: row.team_name,
+      username: row.username,
+      roster_user_ids: row.roster_user_ids || [],
+      kills: Number(row.kills || 0),
+      placement_points: Number(row.placement_points || 0),
+      total_points: Number(row.total_points || 0),
+      rank: Number(row.rank || idx + 1),
+      qualified: Boolean(row.qualified),
+      auto_compute_total: true,
+    }))
+    const pKeys = (activeRound.participants || []).map((p) => p.participant_key)
+    setRoundDraft({
+      name: activeRound.name || `Round ${activeRound.round_number}`,
+      status: activeRound.status || 'Scheduled',
+      lobby_capacity: defaultCap,
+      notes: activeRound.notes || '',
+      participant_keys: pKeys.length > 0 ? pKeys : stRows.map((s) => s.participant_key),
+      standings: stRows,
+    })
+  }, [activeRound, structure])
+
   const handleSaveBuilder = async (e: React.FormEvent) => {
     e.preventDefault()
     setActionBusy(true)
@@ -240,7 +377,7 @@ export function TournamentControlConsole({
       const formatConfig: EngineFormatConfig =
         builderForm.format === 'elimination'
           ? {
-              third_place_match: builderForm.third_place_match,
+              third_place_match: false,
             }
           : {
               lobby_capacity: Number(builderForm.lobby_capacity),
@@ -299,8 +436,7 @@ export function TournamentControlConsole({
     setBuilderMode('edit')
     setBuilderForm({
       format: t.format,
-      third_place_match: Boolean(cfg.third_place_match),
-      lobby_capacity: cfg.lobby_capacity || 16,
+      lobby_capacity: cfg.lobby_capacity || t.default_lobby_capacity || (t.is_solo ? 100 : 25),
       matches_per_round: cfg.matches_per_round || 1,
       rounds_count: cfg.rounds_count || 1,
       points_per_kill: cfg.points_per_kill ?? 1,
@@ -308,6 +444,228 @@ export function TournamentControlConsole({
       allocation_strategy: cfg.allocation_strategy || 'balanced',
       stage_cutoffs_csv: (cfg.stage_cutoffs || []).join(', '),
     })
+  }
+
+  const handleCreateRound = async (assignAllParent: boolean) => {
+    if (!selectedTid) return
+    setActionBusy(true)
+    setBannerMsg(null)
+    try {
+      const parsedCap = newRoundCapacity.trim() ? parseInt(newRoundCapacity.trim(), 10) : undefined
+      const created = await createFormatRound(selectedTid, {
+        name: newRoundName.trim() || undefined,
+        lobby_capacity: parsedCap && parsedCap > 1 ? parsedCap : undefined,
+        notes: newRoundNotes.trim() || undefined,
+        status: 'Scheduled',
+        assign_all_parent: assignAllParent,
+      })
+      setNewRoundName('')
+      setNewRoundCapacity('')
+      setNewRoundNotes('')
+      setSelectedRoundId(created.round_id || created.id)
+      setBannerMsg({ kind: 'ok', text: `Created ${created.name}.` })
+      await loadSelectedTournament()
+    } catch (err: any) {
+      setBannerMsg({ kind: 'err', text: err?.message || 'Failed to create round' })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleToggleRoundParticipant = (pKey: string) => {
+    if (!roundDraft) return
+    const exists = roundDraft.participant_keys.includes(pKey)
+    const nextKeys = exists
+      ? roundDraft.participant_keys.filter((k) => k !== pKey)
+      : [...roundDraft.participant_keys, pKey]
+    const existingByKey = new Map(roundDraft.standings.map((s) => [s.participant_key, s]))
+    const nextStandings: RoundStandingEntry[] = nextKeys.map((k, idx) => {
+      const old = existingByKey.get(k)
+      if (old) return old
+      const found = inheritedParticipants.find((p) => p.participant_key === k)
+      return {
+        participant_key: k,
+        user_id: found?.user_id || k,
+        team_id: found?.team_id || null,
+        team_name: found?.team_name || k,
+        username: found?.username || k,
+        roster_user_ids: found?.roster_user_ids || [],
+        kills: 0,
+        placement_points: 0,
+        total_points: 0,
+        rank: idx + 1,
+        qualified: false,
+        auto_compute_total: true,
+      }
+    })
+    setRoundDraft({
+      ...roundDraft,
+      participant_keys: nextKeys,
+      standings: nextStandings,
+    })
+  }
+
+  const handleSaveRound = async () => {
+    if (!selectedTid || !activeRound || !roundDraft) return
+    setActionBusy(true)
+    setBannerMsg(null)
+    try {
+      const rid = activeRound.round_id || activeRound.id
+      await updateFormatRound(selectedTid, rid, {
+        name: roundDraft.name.trim() || activeRound.name,
+        status: roundDraft.status,
+        lobby_capacity: structure?.tournament.format === 'battle_royale' ? Number(roundDraft.lobby_capacity) : undefined,
+        notes: roundDraft.notes,
+        participant_keys:
+          structure?.tournament.format === 'battle_royale' ? roundDraft.participant_keys : undefined,
+        standings:
+          structure?.tournament.format === 'battle_royale'
+            ? roundDraft.standings.map((row) => ({
+                participant_key: row.participant_key,
+                kills: Number(row.kills || 0),
+                placement_points: Number(row.placement_points || 0),
+                total_points: Number(row.total_points || 0),
+                qualified: Boolean(row.qualified),
+                auto_compute_total: row.auto_compute_total !== false,
+              }))
+            : undefined,
+      })
+      setBannerMsg({ kind: 'ok', text: `Saved "${roundDraft.name}" & broadcasted live standings.` })
+      await loadSelectedTournament()
+    } catch (err: any) {
+      setBannerMsg({ kind: 'err', text: err?.message || 'Failed to update round' })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleDeleteRound = async (roundId: string) => {
+    if (!selectedTid) return
+    setActionBusy(true)
+    setBannerMsg(null)
+    try {
+      await deleteFormatRound(selectedTid, roundId)
+      if (selectedRoundId === roundId) setSelectedRoundId('')
+      setBannerMsg({ kind: 'ok', text: 'Round removed cleanly.' })
+      await loadSelectedTournament()
+    } catch (err: any) {
+      setBannerMsg({ kind: 'err', text: err?.message || 'Unable to delete round' })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleAdvanceRound = async () => {
+    if (!selectedTid || !activeRound) return
+    setActionBusy(true)
+    setBannerMsg(null)
+    try {
+      const rid = activeRound.round_id || activeRound.id
+      const parsedN = advanceTopN.trim() ? parseInt(advanceTopN.trim(), 10) : undefined
+      const res = await advanceRoundCompetitors(selectedTid, rid, {
+        top_n: parsedN && parsedN > 0 ? parsedN : undefined,
+        qualified_only: !(parsedN && parsedN > 0),
+      })
+      const nextRound = res?.target_round
+      if (nextRound?.round_id) {
+        setSelectedRoundId(nextRound.round_id)
+      }
+      setBannerMsg({
+        kind: 'ok',
+        text: `Advanced ${res?.advanced_count || 0} competitors to ${nextRound?.name || 'Next Round'}.`,
+      })
+      await loadSelectedTournament()
+    } catch (err: any) {
+      setBannerMsg({ kind: 'err', text: err?.message || 'Advancement failed' })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleCreateElimMatch = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!selectedTid || !activeRound) return
+    setActionBusy(true)
+    setBannerMsg(null)
+    try {
+      const rid = activeRound.round_id || activeRound.id
+      await createEliminationMatch(selectedTid, rid, {
+        competitor_a_id: newElimMatch.competitor_a_id || undefined,
+        competitor_b_id: newElimMatch.is_bye ? undefined : newElimMatch.competitor_b_id || undefined,
+        is_bye: newElimMatch.is_bye,
+        label: newElimMatch.label.trim() || undefined,
+        status: newElimMatch.status || 'Scheduled',
+      })
+      setNewElimMatch({ competitor_a_id: '', competitor_b_id: '', is_bye: false, label: '', status: 'Scheduled' })
+      setBannerMsg({ kind: 'ok', text: 'Head-to-head match added.' })
+      await loadSelectedTournament()
+    } catch (err: any) {
+      setBannerMsg({ kind: 'err', text: err?.message || 'Failed to add match' })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleAutoPairElimMatches = async () => {
+    if (!selectedTid || !activeRound) return
+    setActionBusy(true)
+    setBannerMsg(null)
+    try {
+      const rid = activeRound.round_id || activeRound.id
+      const res = await createEliminationMatch(selectedTid, rid, { auto_pair: true })
+      setBannerMsg({ kind: 'ok', text: `Auto-paired ${res?.matches?.length || 0} head-to-head matches.` })
+      await loadSelectedTournament()
+    } catch (err: any) {
+      setBannerMsg({ kind: 'err', text: err?.message || 'Auto-pairing failed' })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleSaveElimMatch = async (matchId: string) => {
+    if (!selectedTid) return
+    const draft = elimMatchEdits[matchId]
+    if (!draft) return
+    setActionBusy(true)
+    setBannerMsg(null)
+    try {
+      await updateEliminationMatch(selectedTid, matchId, {
+        status: draft.status,
+        score_a: Number(draft.score_a),
+        score_b: Number(draft.score_b),
+        winner_id: draft.winner_id || '',
+        competitor_a_id: draft.competitor_a_id || undefined,
+        competitor_b_id: draft.is_bye ? undefined : draft.competitor_b_id || undefined,
+        clear_competitor_a: !draft.competitor_a_id,
+        clear_competitor_b: draft.is_bye || !draft.competitor_b_id,
+        is_bye: draft.is_bye,
+        label: draft.label.trim() || undefined,
+        room_id: draft.room_id,
+        room_password: draft.room_password,
+        stream_url: draft.stream_url.trim() || undefined,
+      })
+      setBannerMsg({ kind: 'ok', text: 'Match score, winner & status saved.' })
+      await loadSelectedTournament()
+    } catch (err: any) {
+      setBannerMsg({ kind: 'err', text: err?.message || 'Unable to update match' })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleDeleteElimMatch = async (matchId: string) => {
+    if (!selectedTid) return
+    setActionBusy(true)
+    setBannerMsg(null)
+    try {
+      await deleteEliminationMatch(selectedTid, matchId)
+      setBannerMsg({ kind: 'ok', text: 'Match removed.' })
+      await loadSelectedTournament()
+    } catch (err: any) {
+      setBannerMsg({ kind: 'err', text: err?.message || 'Unable to delete match' })
+    } finally {
+      setActionBusy(false)
+    }
   }
 
   const handleGenerateStructure = async (preview: boolean) => {
@@ -604,9 +962,9 @@ export function TournamentControlConsole({
       <div className="flex flex-wrap gap-1 border-b border-white/10 pb-2 font-mono text-xs">
         {(
           [
-            ['DESK', 'Live Match Desk'],
+            ['DESK', isBr ? 'Rounds & Standings' : 'Rounds & Matches'],
             ['PENDING', `Pending Approval (${pendingApprovalMatches.length})`],
-            ['STRUCTURE', 'Structure & Broadcast'],
+            ['STRUCTURE', isBr ? 'Broadcast & Setup' : 'Bracket & Broadcast'],
             ['BUILDER', 'Tournament Builder'],
             ['AUDIT', `Audit Logs (${auditLogs.length})`],
           ] as Array<[DeskSubTab, string]>
@@ -709,13 +1067,760 @@ export function TournamentControlConsole({
             </Panel>
           )}
 
-          {/* Match List + Active Match Inspector */}
-          {adminMatches.length === 0 ? (
+          {/* Format-Driven Competition Architecture */}
+          {!structure ? (
             <div className="border border-dashed border-white/15 bg-void p-10 text-center font-mono text-xs text-dim">
-              No matches generated yet for this tournament. Use Structure &amp; Broadcast tab to generate stages and matches.
+              Select a scheduled Live Tournament above or click + New Live Tournament to get started.
             </div>
+          ) : isBr ? (
+            <Panel className="p-5 space-y-5 font-mono text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+                <div>
+                  <Hud className="text-cyan">BATTLE ROYALE — TOURNAMENT → ROUNDS (NO SUB-MATCHES)</Hud>
+                  <h3 className="mt-1 font-display text-xl font-black uppercase text-ink">
+                    Rounds, Lobby Standings &amp; Top-N Advancement
+                  </h3>
+                  <p className="text-dim">
+                    Inherited Roster: {inheritedParticipants.length}{' '}
+                    {structure.tournament.is_solo ? 'Solo Players' : 'Teams'} · Points/Kill:{' '}
+                    {structure.tournament.format_config?.points_per_kill ?? 1}
+                  </p>
+                </div>
+              </div>
+
+              {/* Add Round Bar */}
+              <div className="grid gap-2 sm:grid-cols-12 border border-white/10 bg-void/60 p-3 items-end">
+                <div className="sm:col-span-3">
+                  <label className="text-dim uppercase text-[10px]">Round Name</label>
+                  <input
+                    value={newRoundName}
+                    onChange={(e) => setNewRoundName(e.target.value)}
+                    placeholder={`e.g. Round ${(structure.rounds?.length || 0) + 1}`}
+                    className="mt-1 w-full border border-white/15 bg-surface px-2.5 py-2 text-ink outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="text-dim uppercase text-[10px]">Lobby Cap</label>
+                  <input
+                    type="number"
+                    min="2"
+                    value={newRoundCapacity}
+                    onChange={(e) => setNewRoundCapacity(e.target.value)}
+                    placeholder={String(structure.tournament.default_lobby_capacity || (structure.tournament.is_solo ? 100 : 25))}
+                    className="mt-1 w-full border border-white/15 bg-surface px-2.5 py-2 text-ink outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="text-dim uppercase text-[10px]">Notes / Map</label>
+                  <input
+                    value={newRoundNotes}
+                    onChange={(e) => setNewRoundNotes(e.target.value)}
+                    placeholder="Optional lobby notes or map"
+                    className="mt-1 w-full border border-white/15 bg-surface px-2.5 py-2 text-ink outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-4 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => handleCreateRound(true)}
+                    className="border border-cyan bg-cyan px-3 py-2 font-bold uppercase text-void hover:brightness-110 cursor-pointer disabled:opacity-50"
+                  >
+                    + Add Round (All Inherited)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => handleCreateRound(false)}
+                    className="border border-white/20 px-3 py-2 uppercase text-ink hover:border-cyan cursor-pointer disabled:opacity-50"
+                  >
+                    + Empty Round
+                  </button>
+                </div>
+              </div>
+
+              {/* Round Tabs */}
+              {(structure.rounds || []).length === 0 ? (
+                <div className="border border-dashed border-white/15 bg-void p-8 text-center text-dim">
+                  No Battle Royale rounds configured yet. Add Round 1 above to inherit registered{' '}
+                  {structure.tournament.is_solo ? 'players' : 'teams'} directly without sub-matches.
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap gap-2 border-b border-white/10 pb-3">
+                    {(structure.rounds || []).map((r) => {
+                      const rid = r.round_id || r.id
+                      const isSel = rid === (activeRound?.round_id || activeRound?.id)
+                      return (
+                        <button
+                          key={rid}
+                          type="button"
+                          onClick={() => setSelectedRoundId(rid)}
+                          className={`border px-3 py-1.5 uppercase cursor-pointer transition-colors ${
+                            isSel
+                              ? 'border-cyan bg-cyan/15 text-cyan font-bold'
+                              : 'border-white/10 bg-void text-dim hover:text-ink'
+                          }`}
+                        >
+                          {r.name} · {r.status}
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {activeRound && roundDraft && (
+                    <div className="space-y-4">
+                      {/* Round Config & Status */}
+                      <div className="grid gap-3 sm:grid-cols-12 items-end border border-white/10 bg-void/50 p-3">
+                        <div className="sm:col-span-3">
+                          <label className="text-dim uppercase text-[10px]">Round Name</label>
+                          <input
+                            value={roundDraft.name}
+                            onChange={(e) => setRoundDraft({ ...roundDraft, name: e.target.value })}
+                            className="mt-1 w-full border border-white/15 bg-surface px-2.5 py-1.5 text-ink outline-none"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="text-dim uppercase text-[10px]">Round Status</label>
+                          <select
+                            value={roundDraft.status}
+                            onChange={(e) => setRoundDraft({ ...roundDraft, status: e.target.value })}
+                            className="mt-1 w-full border border-white/15 bg-surface px-2.5 py-1.5 text-ink outline-none"
+                          >
+                            <option value="Scheduled">Scheduled</option>
+                            <option value="Live">Live</option>
+                            <option value="Completed">Completed</option>
+                            <option value="Cancelled">Cancelled</option>
+                          </select>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="text-dim uppercase text-[10px]">Lobby Capacity</label>
+                          <input
+                            type="number"
+                            min="2"
+                            value={roundDraft.lobby_capacity}
+                            onChange={(e) =>
+                              setRoundDraft({ ...roundDraft, lobby_capacity: Number(e.target.value) || 2 })
+                            }
+                            className="mt-1 w-full border border-white/15 bg-surface px-2.5 py-1.5 text-ink outline-none"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label className="text-dim uppercase text-[10px]">Notes</label>
+                          <input
+                            value={roundDraft.notes}
+                            onChange={(e) => setRoundDraft({ ...roundDraft, notes: e.target.value })}
+                            placeholder="Optional round notes"
+                            className="mt-1 w-full border border-white/15 bg-surface px-2.5 py-1.5 text-ink outline-none"
+                          />
+                        </div>
+                        <div className="sm:col-span-2 flex justify-end">
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() => handleDeleteRound(activeRound.round_id || activeRound.id)}
+                            className="border border-live/40 px-3 py-1.5 uppercase text-live hover:bg-live/10 cursor-pointer"
+                          >
+                            Delete Round
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Participant Assignment Picker */}
+                      {inheritedParticipants.length > 0 && (
+                        <div className="border border-white/10 bg-void/40 p-3 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-dim uppercase text-[10px]">
+                              Round Lobby Assignment ({roundDraft.participant_keys.length} / {inheritedParticipants.length}{' '}
+                              {structure.tournament.is_solo ? 'Players' : 'Teams'} Selected)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const allKeys = inheritedParticipants.map((p) => p.participant_key)
+                                const existingByKey = new Map(roundDraft.standings.map((s) => [s.participant_key, s]))
+                                const merged = inheritedParticipants.map((p, idx) => {
+                                  const old = existingByKey.get(p.participant_key)
+                                  return (
+                                    old || {
+                                      participant_key: p.participant_key,
+                                      user_id: p.user_id,
+                                      team_id: p.team_id || null,
+                                      team_name: p.team_name,
+                                      username: p.username,
+                                      roster_user_ids: p.roster_user_ids || [],
+                                      kills: 0,
+                                      placement_points: 0,
+                                      total_points: 0,
+                                      rank: idx + 1,
+                                      qualified: false,
+                                      auto_compute_total: true,
+                                    }
+                                  )
+                                })
+                                setRoundDraft({ ...roundDraft, participant_keys: allKeys, standings: merged })
+                              }}
+                              className="text-cyan hover:underline uppercase text-[10px] cursor-pointer"
+                            >
+                              Select All Inherited
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                            {inheritedParticipants.map((p) => {
+                              const checked = roundDraft.participant_keys.includes(p.participant_key)
+                              return (
+                                <button
+                                  key={p.participant_key}
+                                  type="button"
+                                  onClick={() => handleToggleRoundParticipant(p.participant_key)}
+                                  className={`border px-2 py-1 text-[11px] cursor-pointer ${
+                                    checked
+                                      ? 'border-cyan bg-cyan/15 text-cyan'
+                                      : 'border-white/10 bg-surface text-dim hover:text-ink'
+                                  }`}
+                                >
+                                  {checked ? '✓ ' : '+ '}
+                                  {p.team_name}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Lobby Standings / Points Editor Table */}
+                      <div className="overflow-x-auto border border-white/10 bg-void">
+                        <table className="w-full text-left">
+                          <thead>
+                            <tr className="border-b border-white/10 bg-surface/50 text-dim text-[11px]">
+                              <th className="p-2.5">RANK</th>
+                              <th className="p-2.5">{structure.tournament.is_solo ? 'PLAYER' : 'TEAM'}</th>
+                              <th className="p-2.5">KILLS</th>
+                              <th className="p-2.5">PLACEMENT PTS</th>
+                              <th className="p-2.5">TOTAL PTS</th>
+                              <th className="p-2.5 text-center">QUALIFIED</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-white/5">
+                            {roundDraft.standings.length === 0 ? (
+                              <tr>
+                                <td colSpan={6} className="p-6 text-center text-dim">
+                                  No participants assigned to {roundDraft.name} yet. Select participants above and save.
+                                </td>
+                              </tr>
+                            ) : (
+                              roundDraft.standings.map((row) => {
+                                const ppk = Number(structure.tournament.format_config?.points_per_kill ?? 1)
+                                return (
+                                  <tr key={row.participant_key} className="hover:bg-white/[0.02]">
+                                    <td className="p-2.5 font-bold text-cyan">#{row.rank}</td>
+                                    <td className="p-2.5 font-bold text-ink">
+                                      {row.team_name}
+                                      <span className="ml-1.5 text-[10px] font-normal text-dim">({row.username})</span>
+                                    </td>
+                                    <td className="p-2.5">
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        value={row.kills}
+                                        onChange={(e) => {
+                                          const kills = Number(e.target.value) || 0
+                                          const total = Math.round((kills * ppk + Number(row.placement_points || 0)) * 100) / 100
+                                          setRoundDraft({
+                                            ...roundDraft,
+                                            standings: roundDraft.standings.map((s) =>
+                                              s.participant_key === row.participant_key
+                                                ? { ...s, kills, total_points: total, auto_compute_total: true }
+                                                : s,
+                                            ),
+                                          })
+                                        }}
+                                        className="w-20 border border-white/15 bg-surface px-2 py-1 text-ink outline-none"
+                                      />
+                                    </td>
+                                    <td className="p-2.5">
+                                      <input
+                                        type="number"
+                                        step="0.5"
+                                        value={row.placement_points}
+                                        onChange={(e) => {
+                                          const placement_points = Number(e.target.value) || 0
+                                          const total = Math.round((Number(row.kills || 0) * ppk + placement_points) * 100) / 100
+                                          setRoundDraft({
+                                            ...roundDraft,
+                                            standings: roundDraft.standings.map((s) =>
+                                              s.participant_key === row.participant_key
+                                                ? { ...s, placement_points, total_points: total, auto_compute_total: true }
+                                                : s,
+                                            ),
+                                          })
+                                        }}
+                                        className="w-24 border border-white/15 bg-surface px-2 py-1 text-ink outline-none"
+                                      />
+                                    </td>
+                                    <td className="p-2.5">
+                                      <input
+                                        type="number"
+                                        step="0.5"
+                                        value={row.total_points}
+                                        onChange={(e) => {
+                                          const total_points = Number(e.target.value) || 0
+                                          setRoundDraft({
+                                            ...roundDraft,
+                                            standings: roundDraft.standings.map((s) =>
+                                              s.participant_key === row.participant_key
+                                                ? { ...s, total_points, auto_compute_total: false }
+                                                : s,
+                                            ),
+                                          })
+                                        }}
+                                        className="w-24 border border-white/15 bg-surface px-2 py-1 font-bold text-ok outline-none"
+                                      />
+                                    </td>
+                                    <td className="p-2.5 text-center">
+                                      <input
+                                        type="checkbox"
+                                        checked={row.qualified}
+                                        onChange={(e) =>
+                                          setRoundDraft({
+                                            ...roundDraft,
+                                            standings: roundDraft.standings.map((s) =>
+                                              s.participant_key === row.participant_key
+                                                ? { ...s, qualified: e.target.checked }
+                                                : s,
+                                            ),
+                                          })
+                                        }
+                                        className="accent-ok cursor-pointer"
+                                      />
+                                    </td>
+                                  </tr>
+                                )
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="number"
+                            min="1"
+                            value={advanceTopN}
+                            onChange={(e) => setAdvanceTopN(e.target.value)}
+                            placeholder="Top N (or blank = Qualified)"
+                            className="w-48 border border-white/15 bg-surface px-2.5 py-2 text-ink outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={handleAdvanceRound}
+                            className="border border-ok/60 px-3.5 py-2 uppercase text-ok hover:bg-ok/10 cursor-pointer disabled:opacity-50"
+                          >
+                            Advance to Next Round →
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={handleSaveRound}
+                          className="border border-cyan bg-cyan px-4 py-2 font-bold uppercase text-void hover:brightness-110 cursor-pointer disabled:opacity-50"
+                        >
+                          Save Round &amp; Broadcast Live Update
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </Panel>
           ) : (
-            <div className="grid gap-6 lg:grid-cols-12">
+            <div className="space-y-6">
+              <Panel className="p-5 space-y-5 font-mono text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+                  <div>
+                    <Hud className="text-cyan">ELIMINATION — TOURNAMENT → ROUNDS → MATCHES (2 SLOTS)</Hud>
+                    <h3 className="mt-1 font-display text-xl font-black uppercase text-ink">
+                      Knockout Rounds &amp; Head-to-Head Matchups
+                    </h3>
+                    <p className="text-dim">
+                      Inherited Roster: {inheritedParticipants.length}{' '}
+                      {structure.tournament.is_solo ? 'Solo Contenders' : 'Teams'} · Each match pairs strictly 2 competitor slots.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Add Round Bar */}
+                <div className="flex flex-wrap items-end gap-2 border border-white/10 bg-void/60 p-3">
+                  <div className="flex-1 min-w-[200px]">
+                    <label className="text-dim uppercase text-[10px]">New Round Name</label>
+                    <input
+                      value={newRoundName}
+                      onChange={(e) => setNewRoundName(e.target.value)}
+                      placeholder={`e.g. Round ${(structure.rounds?.length || 0) + 1} / Semi-finals`}
+                      className="mt-1 w-full border border-white/15 bg-surface px-2.5 py-2 text-ink outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => handleCreateRound(false)}
+                    className="border border-cyan bg-cyan px-4 py-2 font-bold uppercase text-void hover:brightness-110 cursor-pointer disabled:opacity-50"
+                  >
+                    + Add Elimination Round
+                  </button>
+                </div>
+
+                {/* Round Selector Tabs */}
+                {(structure.rounds || []).length === 0 ? (
+                  <div className="border border-dashed border-white/15 bg-void p-8 text-center text-dim">
+                    No Elimination rounds created yet. Add a Round above or use Bracket &amp; Broadcast auto-generation.
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap gap-2 border-b border-white/10 pb-3">
+                      {(structure.rounds || []).map((r) => {
+                        const rid = r.round_id || r.id
+                        const isSel = rid === (activeRound?.round_id || activeRound?.id)
+                        return (
+                          <button
+                            key={rid}
+                            type="button"
+                            onClick={() => setSelectedRoundId(rid)}
+                            className={`border px-3 py-1.5 uppercase cursor-pointer ${
+                              isSel
+                                ? 'border-cyan bg-cyan/15 text-cyan font-bold'
+                                : 'border-white/10 bg-void text-dim hover:text-ink'
+                            }`}
+                          >
+                            {r.name} · {r.status}
+                          </button>
+                        )
+                      })}
+                    </div>
+
+                    {activeRound && roundDraft && (
+                      <div className="space-y-5">
+                        {/* Round Status Bar & Round Actions */}
+                        <div className="flex flex-wrap items-end justify-between gap-3 border border-white/10 bg-void/50 p-3">
+                          <div className="flex flex-wrap items-end gap-2">
+                            <div>
+                              <label className="text-dim uppercase text-[10px]">Round Name</label>
+                              <input
+                                value={roundDraft.name}
+                                onChange={(e) => setRoundDraft({ ...roundDraft, name: e.target.value })}
+                                className="mt-1 border border-white/15 bg-surface px-2.5 py-1.5 text-ink outline-none"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-dim uppercase text-[10px]">Round Status</label>
+                              <select
+                                value={roundDraft.status}
+                                onChange={(e) => setRoundDraft({ ...roundDraft, status: e.target.value })}
+                                className="mt-1 border border-white/15 bg-surface px-2.5 py-1.5 text-ink outline-none"
+                              >
+                                <option value="Scheduled">Scheduled</option>
+                                <option value="Live">Live</option>
+                                <option value="Completed">Completed</option>
+                                <option value="Cancelled">Cancelled</option>
+                              </select>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={handleSaveRound}
+                              className="border border-cyan px-3 py-1.5 uppercase text-cyan hover:bg-cyan/10 cursor-pointer"
+                            >
+                              Save Round
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={actionBusy || inheritedParticipants.length === 0}
+                              onClick={handleAutoPairElimMatches}
+                              className="border border-white/25 px-3 py-1.5 uppercase text-ink hover:border-cyan cursor-pointer disabled:opacity-50"
+                            >
+                              Auto-Pair Inherited Matches
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={handleAdvanceRound}
+                              className="border border-ok/60 px-3 py-1.5 uppercase text-ok hover:bg-ok/10 cursor-pointer disabled:opacity-50"
+                            >
+                              Advance Winners → Next Round
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => handleDeleteRound(activeRound.round_id || activeRound.id)}
+                              className="border border-live/40 px-3 py-1.5 uppercase text-live hover:bg-live/10 cursor-pointer"
+                            >
+                              Delete Round
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Add 2-Slot Head-to-Head Match Form */}
+                        <form
+                          onSubmit={handleCreateElimMatch}
+                          className="grid gap-3 sm:grid-cols-12 border border-white/10 bg-void/40 p-3 items-end"
+                        >
+                          <div className="sm:col-span-3">
+                            <label className="text-dim uppercase text-[10px]">Competitor A</label>
+                            <select
+                              value={newElimMatch.competitor_a_id}
+                              onChange={(e) => setNewElimMatch({ ...newElimMatch, competitor_a_id: e.target.value })}
+                              className="mt-1 w-full border border-white/15 bg-surface px-2.5 py-2 text-ink outline-none"
+                            >
+                              <option value="">TBD</option>
+                              {inheritedParticipants.map((p) => (
+                                <option key={p.participant_key} value={p.participant_key}>
+                                  {p.team_name} ({p.username})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="sm:col-span-3">
+                            <label className="text-dim uppercase text-[10px]">Competitor B</label>
+                            <select
+                              disabled={newElimMatch.is_bye}
+                              value={newElimMatch.competitor_b_id}
+                              onChange={(e) => setNewElimMatch({ ...newElimMatch, competitor_b_id: e.target.value })}
+                              className="mt-1 w-full border border-white/15 bg-surface px-2.5 py-2 text-ink outline-none disabled:opacity-50"
+                            >
+                              <option value="">{newElimMatch.is_bye ? 'BYE' : 'TBD'}</option>
+                              {inheritedParticipants.map((p) => (
+                                <option key={p.participant_key} value={p.participant_key}>
+                                  {p.team_name} ({p.username})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="text-dim uppercase text-[10px]">Match Label</label>
+                            <input
+                              value={newElimMatch.label}
+                              onChange={(e) => setNewElimMatch({ ...newElimMatch, label: e.target.value })}
+                              placeholder="Optional label"
+                              className="mt-1 w-full border border-white/15 bg-surface px-2.5 py-2 text-ink outline-none"
+                            />
+                          </div>
+                          <div className="sm:col-span-2 flex items-center gap-2 pb-2">
+                            <input
+                              type="checkbox"
+                              checked={newElimMatch.is_bye}
+                              onChange={(e) => setNewElimMatch({ ...newElimMatch, is_bye: e.target.checked })}
+                            />
+                            <span className="text-dim">Auto-BYE</span>
+                          </div>
+                          <div className="sm:col-span-2">
+                            <button
+                              type="submit"
+                              disabled={actionBusy}
+                              className="w-full border border-cyan bg-cyan px-3 py-2 font-bold uppercase text-void hover:brightness-110 cursor-pointer disabled:opacity-50"
+                            >
+                              + Add Match
+                            </button>
+                          </div>
+                        </form>
+
+                        {/* Matches inside Active Elimination Round */}
+                        {adminMatches.filter((m) => m.round_id === (activeRound.round_id || activeRound.id)).length === 0 ? (
+                          <div className="border border-dashed border-white/15 bg-void p-6 text-center text-dim">
+                            No head-to-head matches inside {activeRound.name} yet. Add a 2-slot match above or auto-pair.
+                          </div>
+                        ) : (
+                          <div className="space-y-3">
+                            {adminMatches
+                              .filter((m) => m.round_id === (activeRound.round_id || activeRound.id))
+                              .map((m) => {
+                                const mid = m.match_id || m.id
+                                const draft = elimMatchEdits[mid] || {
+                                  status: m.status || 'Scheduled',
+                                  score_a: Number(m.score_a ?? 0),
+                                  score_b: Number(m.score_b ?? 0),
+                                  winner_id: '',
+                                  competitor_a_id: '',
+                                  competitor_b_id: '',
+                                  is_bye: Boolean(m.is_bye),
+                                  label: m.label || '',
+                                  room_id: '',
+                                  room_password: '',
+                                  stream_url: '',
+                                }
+                                const setDraft = (patch: Partial<typeof draft>) =>
+                                  setElimMatchEdits({
+                                    ...elimMatchEdits,
+                                    [mid]: { ...draft, ...patch },
+                                  })
+                                const nameA =
+                                  inheritedParticipants.find((p) => p.participant_key === draft.competitor_a_id)?.team_name ||
+                                  m.participants?.[0]?.team_name ||
+                                  'TBD'
+                                const nameB = draft.is_bye
+                                  ? 'BYE'
+                                  : inheritedParticipants.find((p) => p.participant_key === draft.competitor_b_id)?.team_name ||
+                                    m.participants?.[1]?.team_name ||
+                                    'TBD'
+
+                                return (
+                                  <div key={mid} className="border border-white/15 bg-void p-4 space-y-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
+                                      <div className="flex items-center gap-3">
+                                        <span className="font-bold text-cyan">{m.label}</span>
+                                        <span className="text-ink font-bold">
+                                          {nameA} <span className="text-dim">vs</span> {nameB}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center gap-2">
+                                        <select
+                                          value={draft.status}
+                                          onChange={(e) => setDraft({ status: e.target.value })}
+                                          className="border border-white/15 bg-surface px-2 py-1 text-ink outline-none"
+                                        >
+                                          <option value="Scheduled">Scheduled</option>
+                                          <option value="Live">Live</option>
+                                          <option value="Completed">Completed</option>
+                                          <option value="Cancelled">Cancelled</option>
+                                        </select>
+                                        <button
+                                          type="button"
+                                          disabled={actionBusy}
+                                          onClick={() => handleDeleteElimMatch(mid)}
+                                          className="border border-live/40 px-2.5 py-1 uppercase text-live hover:bg-live/10 cursor-pointer"
+                                        >
+                                          Delete
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    <div className="grid gap-3 sm:grid-cols-12 items-end">
+                                      <div className="sm:col-span-3">
+                                        <label className="text-dim uppercase text-[10px]">Competitor A</label>
+                                        <select
+                                          value={draft.competitor_a_id}
+                                          onChange={(e) => setDraft({ competitor_a_id: e.target.value })}
+                                          className="mt-1 w-full border border-white/15 bg-surface px-2 py-1.5 text-ink outline-none"
+                                        >
+                                          <option value="">TBD</option>
+                                          {inheritedParticipants.map((p) => (
+                                            <option key={p.participant_key} value={p.participant_key}>
+                                              {p.team_name}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                      <div className="sm:col-span-2">
+                                        <label className="text-dim uppercase text-[10px]">Score A</label>
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          value={draft.score_a}
+                                          onChange={(e) => setDraft({ score_a: Number(e.target.value) || 0 })}
+                                          className="mt-1 w-full border border-white/15 bg-surface px-2 py-1.5 text-ink outline-none"
+                                        />
+                                      </div>
+                                      <div className="sm:col-span-3">
+                                        <label className="text-dim uppercase text-[10px]">Competitor B</label>
+                                        <select
+                                          disabled={draft.is_bye}
+                                          value={draft.competitor_b_id}
+                                          onChange={(e) => setDraft({ competitor_b_id: e.target.value })}
+                                          className="mt-1 w-full border border-white/15 bg-surface px-2 py-1.5 text-ink outline-none disabled:opacity-50"
+                                        >
+                                          <option value="">{draft.is_bye ? 'BYE' : 'TBD'}</option>
+                                          {inheritedParticipants.map((p) => (
+                                            <option key={p.participant_key} value={p.participant_key}>
+                                              {p.team_name}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                      <div className="sm:col-span-2">
+                                        <label className="text-dim uppercase text-[10px]">Score B</label>
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          value={draft.score_b}
+                                          onChange={(e) => setDraft({ score_b: Number(e.target.value) || 0 })}
+                                          className="mt-1 w-full border border-white/15 bg-surface px-2 py-1.5 text-ink outline-none"
+                                        />
+                                      </div>
+                                      <div className="sm:col-span-2">
+                                        <label className="text-dim uppercase text-[10px]">Winner</label>
+                                        <select
+                                          value={draft.winner_id}
+                                          onChange={(e) => setDraft({ winner_id: e.target.value })}
+                                          className="mt-1 w-full border border-white/15 bg-surface px-2 py-1.5 text-ink outline-none"
+                                        >
+                                          <option value="">— Select Winner —</option>
+                                          {draft.competitor_a_id && (
+                                            <option value={draft.competitor_a_id}>{nameA}</option>
+                                          )}
+                                          {draft.competitor_b_id && !draft.is_bye && (
+                                            <option value={draft.competitor_b_id}>{nameB}</option>
+                                          )}
+                                        </select>
+                                      </div>
+                                    </div>
+
+                                    <div className="grid gap-3 sm:grid-cols-12 items-end pt-1">
+                                      <div className="sm:col-span-3">
+                                        <label className="text-dim uppercase text-[10px]">Room ID (Optional)</label>
+                                        <input
+                                          value={draft.room_id}
+                                          onChange={(e) => setDraft({ room_id: e.target.value })}
+                                          placeholder="Private room ID"
+                                          className="mt-1 w-full border border-white/15 bg-surface px-2 py-1 text-ink outline-none"
+                                        />
+                                      </div>
+                                      <div className="sm:col-span-3">
+                                        <label className="text-dim uppercase text-[10px]">Room Password (Optional)</label>
+                                        <input
+                                          value={draft.room_password}
+                                          onChange={(e) => setDraft({ room_password: e.target.value })}
+                                          placeholder="Room password"
+                                          className="mt-1 w-full border border-white/15 bg-surface px-2 py-1 text-ink outline-none"
+                                        />
+                                      </div>
+                                      <div className="sm:col-span-4">
+                                        <label className="text-dim uppercase text-[10px]">Stream URL Override (Optional)</label>
+                                        <input
+                                          value={draft.stream_url}
+                                          onChange={(e) => setDraft({ stream_url: e.target.value })}
+                                          placeholder="https://youtube.com/..."
+                                          className="mt-1 w-full border border-white/15 bg-surface px-2 py-1 text-ink outline-none"
+                                        />
+                                      </div>
+                                      <div className="sm:col-span-2 flex justify-end">
+                                        <button
+                                          type="button"
+                                          disabled={actionBusy}
+                                          onClick={() => handleSaveElimMatch(mid)}
+                                          className="w-full border border-cyan bg-cyan px-3 py-1.5 font-bold uppercase text-void hover:brightness-110 cursor-pointer disabled:opacity-50"
+                                        >
+                                          Save Match
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                )
+                              })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </Panel>
+
+              {/* Legacy Bracket Approval / Detailed Room Inspector when bracket matches exist */}
+              {adminMatches.length > 0 && (
+                <div className="grid gap-6 lg:grid-cols-12">
               <div className="lg:col-span-4 space-y-2 max-h-[620px] overflow-y-auto pr-1">
                 {adminMatches.map((m) => {
                   const mid = m.match_id || m.id
@@ -1028,6 +2133,8 @@ export function TournamentControlConsole({
               )}
             </div>
           )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1256,25 +2363,49 @@ export function TournamentControlConsole({
                   </div>
 
                   {selectedParent && (
-                    <div className="grid gap-3 sm:grid-cols-4 border border-white/10 bg-void/60 p-4 text-[11px]">
-                      <div>
-                        <span className="block text-dim uppercase text-[10px]">Tournament Name</span>
-                        <span className="font-bold text-ink">{selectedParent.name}</span>
+                    <div className="space-y-3 border border-white/10 bg-void/60 p-4 text-[11px]">
+                      <div className="grid gap-3 sm:grid-cols-4">
+                        <div>
+                          <span className="block text-dim uppercase text-[10px]">Tournament Name</span>
+                          <span className="font-bold text-ink">{selectedParent.name}</span>
+                        </div>
+                        <div>
+                          <span className="block text-dim uppercase text-[10px]">Game</span>
+                          <span className="font-bold text-cyan">{selectedParent.game}</span>
+                        </div>
+                        <div>
+                          <span className="block text-dim uppercase text-[10px]">Parent Status</span>
+                          <span className="font-bold text-ink">Registration Closed</span>
+                        </div>
+                        <div>
+                          <span className="block text-dim uppercase text-[10px]">
+                            Inherited {selectedParent.is_solo ? 'Players (Solo)' : 'Teams'}
+                          </span>
+                          <span className="font-bold text-ink">
+                            {selectedParent.registered_participants_count ?? selectedParent.registered_teams_count}{' '}
+                            {selectedParent.is_solo ? 'Players' : 'Teams'}
+                          </span>
+                        </div>
                       </div>
-                      <div>
-                        <span className="block text-dim uppercase text-[10px]">Game</span>
-                        <span className="font-bold text-cyan">{selectedParent.game}</span>
-                      </div>
-                      <div>
-                        <span className="block text-dim uppercase text-[10px]">Parent Status</span>
-                        <span className="font-bold text-ink">Registration Closed</span>
-                      </div>
-                      <div>
-                        <span className="block text-dim uppercase text-[10px]">Registered Participants</span>
-                        <span className="font-bold text-ink">
-                          {selectedParent.registered_teams_count} {selectedParent.is_solo ? 'Players' : 'Teams'}
-                        </span>
-                      </div>
+
+                      {selectedParent.participants && selectedParent.participants.length > 0 && (
+                        <div className="border-t border-white/10 pt-2">
+                          <span className="block text-dim uppercase text-[10px] mb-1.5">
+                            Inherited Registered {selectedParent.is_solo ? 'Players' : 'Teams'} ({selectedParent.participants.length})
+                          </span>
+                          <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                            {selectedParent.participants.map((part) => (
+                              <span
+                                key={part.participant_key}
+                                className="border border-white/10 bg-surface px-2 py-0.5 text-[10px] text-ink"
+                              >
+                                {part.team_name}
+                                {part.username && part.username !== part.team_name ? ` (${part.username})` : ''}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </>
@@ -1306,21 +2437,14 @@ export function TournamentControlConsole({
                   }
                   className="mt-1 w-full sm:w-80 block border border-white/15 bg-void p-2.5 text-ink outline-none"
                 >
-                  <option value="elimination">Elimination</option>
                   <option value="battle_royale">Battle Royale</option>
+                  <option value="elimination">Elimination</option>
                 </select>
               </div>
 
               {builderForm.format === 'elimination' ? (
-                <div className="border-t border-white/10 pt-4">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={builderForm.third_place_match}
-                      onChange={(e) => setBuilderForm({ ...builderForm, third_place_match: e.target.checked })}
-                    />
-                    <span>Enable Third-Place Match</span>
-                  </label>
+                <div className="border-t border-white/10 pt-3 text-dim">
+                  Elimination tournaments organize rounds and strictly 2-competitor head-to-head matches using inherited parent participants.
                 </div>
               ) : (
                 <div className="space-y-4 border-t border-white/10 pt-4">

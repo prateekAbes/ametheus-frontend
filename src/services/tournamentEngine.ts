@@ -85,6 +85,32 @@ export interface EngineStage {
   allocation_strategy: string
 }
 
+export interface RoundStandingEntry {
+  participant_key: string
+  user_id: string
+  team_id?: string | null
+  team_name: string
+  username: string
+  roster_user_ids?: string[]
+  kills: number
+  placement_points: number
+  total_points: number
+  rank: number
+  qualified: boolean
+  auto_compute_total?: boolean
+}
+
+export interface ParentParticipantItem {
+  participant_key: string
+  team_id?: string | null
+  user_id: string
+  roster_user_ids: string[]
+  team_name: string
+  username: string
+  is_solo?: boolean
+  seed?: number | null
+}
+
 export interface EngineRound {
   round_id: string
   id: string
@@ -94,11 +120,17 @@ export interface EngineRound {
   round_number: number
   matches_required: number
   status: string
+  lobby_capacity?: number | null
+  notes?: string | null
+  participants?: ParentParticipantItem[]
+  standings?: RoundStandingEntry[]
+  matches?: EngineMatch[]
 }
 
 export interface EngineParticipant {
   participant_id: string
   id: string
+  participant_key?: string
   tournament_id: string
   stage_id: string
   round_id: string
@@ -109,6 +141,7 @@ export interface EngineParticipant {
   team_id?: string | null
   team_name: string
   username: string
+  is_solo?: boolean
   seed?: number | null
   checked_in: boolean
   checked_in_at?: string | null
@@ -182,6 +215,10 @@ export interface EngineTournamentSummary {
   registered_teams?: number
   confirmed_teams?: number
   registered_teams_count?: number
+  registered_players_count?: number
+  registered_participants_count?: number
+  default_lobby_capacity?: number
+  participants?: ParentParticipantItem[]
   banner_url?: string
   hero_banner_url?: string | null
   registration_deadline?: string | null
@@ -197,7 +234,8 @@ export interface EngineTournamentSummary {
   final_results?: Array<Record<string, any>>
   featured_match?: EngineMatch | null
   currently_challenging?: {
-    match_id: string
+    match_id?: string
+    round_id?: string
     label: string
     status: string
     summary: string
@@ -349,6 +387,11 @@ export interface EligibleParentTournament {
   participation_mode: string
   registered_teams_count: number
   registered_teams: number
+  registered_players_count?: number
+  registered_team_rosters_count?: number
+  registered_participants_count?: number
+  default_lobby_capacity?: number
+  participants?: ParentParticipantItem[]
   starts_at?: string | null
   prize_pool?: number
 }
@@ -539,4 +582,157 @@ export async function fetchEngineAuditLogs(
     `/admin/tournaments/${encodeURIComponent(tournamentId)}/audit-logs?limit=${limit}`,
   )
   return Array.isArray(res?.audit_logs) ? res.audit_logs : []
+}
+
+export async function fetchInheritedParticipants(tournamentId: string): Promise<{
+  tournament_id: string
+  is_solo: boolean
+  participation_mode: string
+  default_lobby_capacity: number
+  total_participants: number
+  participants: ParentParticipantItem[]
+}> {
+  return apiClient(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/participants`,
+  )
+}
+
+export async function createFormatRound(
+  tournamentId: string,
+  payload: {
+    name?: string
+    lobby_capacity?: number
+    notes?: string
+    status?: string
+    participant_keys?: string[]
+    assign_all_parent?: boolean
+  } = {},
+): Promise<EngineRound> {
+  return apiClient<EngineRound>(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/rounds`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function updateFormatRound(
+  tournamentId: string,
+  roundId: string,
+  payload: {
+    name?: string
+    status?: string
+    lobby_capacity?: number
+    notes?: string
+    participant_keys?: string[]
+    standings?: Array<{
+      participant_key: string
+      kills?: number
+      placement_points?: number
+      total_points?: number
+      rank?: number
+      qualified?: boolean
+      auto_compute_total?: boolean
+    }>
+  },
+): Promise<EngineRound> {
+  return apiClient<EngineRound>(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/rounds/${encodeURIComponent(roundId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function deleteFormatRound(
+  tournamentId: string,
+  roundId: string,
+): Promise<{ status: string; tournament_id: string; round_id: string }> {
+  return apiClient(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/rounds/${encodeURIComponent(roundId)}`,
+    {
+      method: 'DELETE',
+    },
+  )
+}
+
+export async function advanceRoundCompetitors(
+  tournamentId: string,
+  roundId: string,
+  payload: {
+    top_n?: number
+    qualified_only?: boolean
+    target_round_id?: string
+  } = {},
+): Promise<any> {
+  return apiClient(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/rounds/${encodeURIComponent(roundId)}/advance`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function createEliminationMatch(
+  tournamentId: string,
+  roundId: string,
+  payload: {
+    competitor_a_id?: string
+    competitor_b_id?: string
+    is_bye?: boolean
+    label?: string
+    status?: string
+    auto_pair?: boolean
+  },
+): Promise<any> {
+  return apiClient(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/rounds/${encodeURIComponent(roundId)}/matches`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function updateEliminationMatch(
+  tournamentId: string,
+  matchId: string,
+  payload: {
+    status?: string
+    score_a?: number
+    score_b?: number
+    winner_id?: string
+    competitor_a_id?: string
+    competitor_b_id?: string
+    is_bye?: boolean
+    label?: string
+    room_id?: string
+    room_password?: string
+    stream_url?: string
+    clear_competitor_a?: boolean
+    clear_competitor_b?: boolean
+  },
+): Promise<EngineMatch> {
+  return apiClient<EngineMatch>(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/matches/${encodeURIComponent(matchId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function deleteEliminationMatch(
+  tournamentId: string,
+  matchId: string,
+): Promise<{ status: string; tournament_id: string; match_id: string }> {
+  return apiClient(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/matches/${encodeURIComponent(matchId)}`,
+    {
+      method: 'DELETE',
+    },
+  )
 }
