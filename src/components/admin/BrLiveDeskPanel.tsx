@@ -39,11 +39,11 @@ export function BrLiveDeskPanel({
   const roundId = round.round_id || round.id
   const ppk = Number(formatConfig?.points_per_kill ?? 1)
   const ppz = Number(formatConfig?.points_per_zone ?? 0)
-  const bonusPresets = useMemo(
+  const customRules = useMemo(
     () =>
-      Array.isArray(formatConfig?.quick_bonus_presets) && formatConfig.quick_bonus_presets.length > 0
-        ? formatConfig.quick_bonus_presets
-        : [1, 2, 4, 5, 10],
+      Array.isArray(formatConfig?.custom_scoring_rules)
+        ? formatConfig.custom_scoring_rules.filter((r) => r && r.id && r.label)
+        : [],
     [formatConfig],
   )
   const pointsTable = formatConfig?.points_table || formatConfig?.placement_points_table || {}
@@ -201,6 +201,7 @@ export function BrLiveDeskPanel({
       action:
         | 'increment_zone'
         | 'increment_kill'
+        | 'increment_custom_rule'
         | 'add_bonus'
         | 'set_eliminated'
         | 'set_alive'
@@ -210,6 +211,7 @@ export function BrLiveDeskPanel({
       delta?: number
       player_user_id?: string
       placement?: number | null
+      rule_id?: string
     },
     successLabel: string,
   ) => {
@@ -238,6 +240,8 @@ export function BrLiveDeskPanel({
           participant_key: row.participant_key,
           kills: Number(row.kills || 0),
           zones_survived: Number(row.zones_survived || 0),
+          custom_counts: row.custom_counts || {},
+          custom_points: Number(row.custom_points || 0),
           bonus_points: Number(row.bonus_points || 0),
           placement: row.placement ?? null,
           is_alive: row.is_alive !== false && !row.is_eliminated,
@@ -287,6 +291,11 @@ export function BrLiveDeskPanel({
             <strong className="text-ink">
               #1 = {Number(pointsTable['1'] ?? 10)} pts
             </strong>
+            {customRules.map((rule) => (
+              <span key={rule.id} className="ml-2 text-cyan">
+                · +{rule.points} {rule.label}
+              </span>
+            ))}
           </span>
           {detectedTopFragger && (
             <span>
@@ -442,24 +451,25 @@ export function BrLiveDeskPanel({
               +1 Kill (+{ppk} pts)
             </button>
 
+            {customRules.map((rule) => (
+              <button
+                key={rule.id}
+                type="button"
+                disabled={actionBusy}
+                onClick={() =>
+                  runBulkAction(
+                    { action: 'increment_custom_rule', rule_id: rule.id, participant_keys: selectedKeys, delta: 1 },
+                    `Applied +1 "${rule.label}" (+${rule.points} pts) to ${selectedKeys.length} team(s).`,
+                  )
+                }
+                className="border border-cyan/50 bg-void px-2.5 py-1.5 font-bold uppercase text-ink hover:border-cyan hover:text-cyan cursor-pointer disabled:opacity-50"
+              >
+                +1 {rule.label} (+{rule.points}p)
+              </button>
+            ))}
+
             <div className="flex items-center gap-1 border-l border-white/15 pl-2">
-              <span className="text-[10px] uppercase text-dim mr-1">Bonus:</span>
-              {bonusPresets.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  disabled={actionBusy}
-                  onClick={() =>
-                    runBulkAction(
-                      { action: 'add_bonus', participant_keys: selectedKeys, delta: preset },
-                      `Added +${preset} bonus points to ${selectedKeys.length} team(s).`,
-                    )
-                  }
-                  className="border border-white/20 bg-void px-2 py-1 text-[11px] font-bold text-ink hover:border-cyan hover:text-cyan cursor-pointer disabled:opacity-50"
-                >
-                  +{preset}
-                </button>
-              ))}
+              <span className="text-[10px] uppercase text-dim mr-1">Custom Adj:</span>
               <input
                 type="number"
                 step="0.5"
@@ -475,12 +485,12 @@ export function BrLiveDeskPanel({
                   if (!Number.isFinite(val) || val === 0) return
                   runBulkAction(
                     { action: 'add_bonus', participant_keys: selectedKeys, delta: val },
-                    `Applied ${val > 0 ? `+${val}` : val} bonus to ${selectedKeys.length} team(s).`,
+                    `Applied ${val > 0 ? `+${val}` : val} adjustment to ${selectedKeys.length} team(s).`,
                   )
                 }}
                 className="border border-white/25 px-2.5 py-1 uppercase text-[10px] text-ink hover:border-cyan cursor-pointer disabled:opacity-50"
               >
-                Apply Bonus
+                Apply Adj
               </button>
             </div>
 
@@ -528,6 +538,7 @@ export function BrLiveDeskPanel({
               <th className="p-2">Place</th>
               <th className="p-2">Kills</th>
               <th className="p-2">Zones</th>
+              {customRules.length > 0 && <th className="p-2">Custom Rules</th>}
               <th className="p-2">Bonus</th>
               <th className="p-2 text-right">Total Pts</th>
               <th className="p-2 text-center">Qual</th>
@@ -536,7 +547,7 @@ export function BrLiveDeskPanel({
           <tbody className="divide-y divide-white/5">
             {visibleRows.length === 0 ? (
               <tr>
-                <td colSpan={10} className="p-8 text-center text-dim">
+                <td colSpan={customRules.length > 0 ? 11 : 10} className="p-8 text-center text-dim">
                   No teams/players match this filter in {round.name}.
                 </td>
               </tr>
@@ -714,6 +725,59 @@ export function BrLiveDeskPanel({
                           </button>
                         </div>
                       </td>
+                      {customRules.length > 0 && (
+                        <td className="p-2">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {customRules.map((rule) => {
+                              const cnt = Number(row.custom_counts?.[rule.id] ?? 0)
+                              return (
+                                <span key={rule.id} className="inline-flex items-center gap-1 border border-white/10 bg-surface px-1.5 py-0.5 text-[10px]">
+                                  <span className="text-dim truncate max-w-[72px]" title={rule.label}>
+                                    {rule.label}:
+                                  </span>
+                                  <strong className="text-cyan">{cnt}</strong>
+                                  <button
+                                    type="button"
+                                    disabled={actionBusy || cnt <= 0}
+                                    onClick={() =>
+                                      runBulkAction(
+                                        {
+                                          action: 'increment_custom_rule',
+                                          rule_id: rule.id,
+                                          participant_keys: [row.participant_key],
+                                          delta: -1,
+                                        },
+                                        `${row.team_name} ${rule.label} -1.`,
+                                      )
+                                    }
+                                    className="text-dim hover:text-ink cursor-pointer disabled:opacity-30 px-0.5"
+                                  >
+                                    -
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={actionBusy}
+                                    onClick={() =>
+                                      runBulkAction(
+                                        {
+                                          action: 'increment_custom_rule',
+                                          rule_id: rule.id,
+                                          participant_keys: [row.participant_key],
+                                          delta: 1,
+                                        },
+                                        `${row.team_name} +1 ${rule.label} (+${rule.points} pts).`,
+                                      )
+                                    }
+                                    className="text-cyan hover:underline font-bold cursor-pointer disabled:opacity-40 px-0.5"
+                                  >
+                                    +1
+                                  </button>
+                                </span>
+                              )
+                            })}
+                          </div>
+                        </td>
+                      )}
                       <td className="p-2 font-bold text-ink">
                         {(row.bonus_points ?? 0) > 0
                           ? `+${row.bonus_points}`
@@ -743,7 +807,7 @@ export function BrLiveDeskPanel({
                     {/* Expandable Squad Roster Player Kill Roll-Up */}
                     {isExpanded && (
                       <tr className="bg-surface/30">
-                        <td colSpan={10} className="px-6 py-3">
+                        <td colSpan={customRules.length > 0 ? 11 : 10} className="px-6 py-3">
                           <div className="space-y-2">
                             <div className="flex items-center justify-between text-[10px] uppercase text-dim">
                               <span>

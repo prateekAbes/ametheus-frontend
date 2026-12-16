@@ -38,6 +38,26 @@ export interface EngineStageConfig {
   allocation_strategy: string
 }
 
+export interface CustomScoringRule {
+  id: string
+  label: string
+  points: number
+}
+
+export interface TournamentAwardRecord {
+  award_id: string
+  tournament_id: string
+  player_id: string
+  username?: string
+  display_name?: string
+  title: string
+  rating_delta: number
+  reason?: string
+  previous_rating?: number | null
+  new_rating?: number | null
+  created_at?: string
+}
+
 export interface EngineFormatConfig {
   // Elimination
   seeding_mode?: 'seeded' | 'random' | string
@@ -51,6 +71,7 @@ export interface EngineFormatConfig {
   placement_points_table?: Record<string, number>
   points_per_kill?: number
   points_per_zone?: number
+  custom_scoring_rules?: CustomScoringRule[]
   quick_bonus_presets?: number[]
   tiebreakers?: string[]
   allocation_strategy?: 'random' | 'balanced' | 'seeded' | string
@@ -162,6 +183,8 @@ export interface RoundStandingEntry {
   kills: number
   zones_survived?: number
   zone_points?: number
+  custom_counts?: Record<string, number>
+  custom_points?: number
   placement_points: number
   bonus_points?: number
   total_points: number
@@ -292,6 +315,7 @@ export interface EngineTournamentSummary {
   format: EngineTournamentFormat
   status: EngineTournamentStatus
   display_status?: string
+  is_live?: boolean
   registration_capacity: number
   max_teams?: number
   team_size: number
@@ -303,6 +327,7 @@ export interface EngineTournamentSummary {
   registered_players_count?: number
   registered_participants_count?: number
   default_lobby_capacity?: number
+  lobby_capacity?: number
   participants?: ParentParticipantItem[]
   banner_url?: string
   hero_banner_url?: string | null
@@ -317,6 +342,8 @@ export interface EngineTournamentSummary {
   broadcast: EngineBroadcast
   champion?: EngineChampion | null
   final_results?: Array<Record<string, any>>
+  final_winners?: Array<Record<string, any>>
+  tournament_awards?: TournamentAwardRecord[]
   featured_match?: EngineMatch | null
   currently_challenging?: {
     match_id?: string
@@ -355,6 +382,7 @@ export interface EngineStandingRow {
   total_eliminations: number
   total_placement_points: number
   total_kill_points: number
+  total_custom_points?: number
   total_bonus_points: number
   total_points: number
   best_placement?: number | null
@@ -496,6 +524,7 @@ export async function createEngineTournament(payload: {
   tournament_id: string
   parent_tournament_id?: string
   format: EngineTournamentFormat
+  lobby_capacity?: number
   format_config?: EngineFormatConfig
   broadcast?: Partial<EngineBroadcast>
   description?: string
@@ -891,6 +920,7 @@ export async function applyBrRoundBulkAction(
     action:
       | 'increment_zone'
       | 'increment_kill'
+      | 'increment_custom_rule'
       | 'add_bonus'
       | 'set_eliminated'
       | 'set_alive'
@@ -900,6 +930,7 @@ export async function applyBrRoundBulkAction(
     delta?: number
     player_user_id?: string
     placement?: number | null
+    rule_id?: string
   },
 ): Promise<EngineRound> {
   return apiClient<EngineRound>(
@@ -934,6 +965,41 @@ export async function awardWebsiteRatings(
 ): Promise<{ status: string; tournament_id: string; round_id?: string | null; match_id?: string | null; awards: RatingAwardRecord[] }> {
   return apiClient(
     `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/rating-awards`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function finalizeTournamentAwards(
+  tournamentId: string,
+  payload: {
+    final_winners?: Array<{
+      placement?: string
+      participant_key?: string
+      user_id?: string
+      team_id?: string | null
+      team_name?: string
+      username?: string
+    }>
+    awards?: Array<{
+      player_id: string
+      title: string
+      rating_delta?: number
+      reason?: string
+    }>
+  },
+): Promise<{
+  status: string
+  tournament_id: string
+  final_winners: Array<Record<string, any>>
+  champion?: EngineChampion | null
+  awards_added: TournamentAwardRecord[]
+  tournament_awards: TournamentAwardRecord[]
+}> {
+  return apiClient(
+    `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/finalize-awards`,
     {
       method: 'POST',
       body: JSON.stringify(payload),

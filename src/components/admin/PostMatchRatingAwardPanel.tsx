@@ -33,7 +33,6 @@ interface PostMatchRatingAwardPanelProps {
 export function PostMatchRatingAwardPanel({
   tournamentId,
   format,
-  formatConfig,
   roundId,
   matchId,
   contextLabel,
@@ -42,14 +41,10 @@ export function PostMatchRatingAwardPanel({
   onAwardSuccess,
   onAwardError,
 }: PostMatchRatingAwardPanelProps) {
-  const winnerPreset = Number(formatConfig?.winner_rating_delta ?? 10)
-  const mvpPreset = Number(formatConfig?.mvp_rating_delta ?? 5)
-  const mostKillsPreset = Number(formatConfig?.most_kills_rating_delta ?? 5)
-
   const [existingAwards, setExistingAwards] = useState<RatingAwardRecord[]>([])
   const [selectedIds, setSelectedIds] = useState<string[]>([])
-  const [customDelta, setCustomDelta] = useState<number>(winnerPreset)
-  const [roleTag, setRoleTag] = useState<string>('Winner')
+  const [customDelta, setCustomDelta] = useState<number>(10)
+  const [roleTag, setRoleTag] = useState<string>('Match Winner')
   const [reasonNote, setReasonNote] = useState<string>('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -69,10 +64,6 @@ export function PostMatchRatingAwardPanel({
   useEffect(() => {
     loadExisting()
   }, [loadExisting])
-
-  useEffect(() => {
-    setCustomDelta(winnerPreset)
-  }, [winnerPreset])
 
   const awardedMap = useMemo(() => {
     const map = new Map<string, RatingAwardRecord>()
@@ -110,12 +101,11 @@ export function PostMatchRatingAwardPanel({
     )
   }
 
-  const applyPreset = (tag: 'Winner' | 'MVP' | 'Most Kills', delta: number) => {
+  const applyRoleSuggestion = (tag: 'Match Winner' | 'MVP' | 'Most Kills' | 'Top Fragger') => {
     setRoleTag(tag)
-    setCustomDelta(delta)
-    if (tag === 'Winner' && winnerIds.length > 0) {
+    if (tag === 'Match Winner' && winnerIds.length > 0) {
       setSelectedIds(winnerIds)
-    } else if (tag === 'Most Kills' && topFraggerIds.length > 0) {
+    } else if ((tag === 'Most Kills' || tag === 'Top Fragger') && topFraggerIds.length > 0) {
       setSelectedIds(topFraggerIds)
     }
   }
@@ -183,46 +173,46 @@ export function PostMatchRatingAwardPanel({
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => applyPreset('Winner', winnerPreset)}
+            onClick={() => applyRoleSuggestion('Match Winner')}
             className={`border px-2.5 py-1 text-[11px] uppercase cursor-pointer ${
-              roleTag === 'Winner' && customDelta === winnerPreset
+              roleTag === 'Match Winner'
                 ? 'border-ok bg-ok/20 text-ok font-bold'
                 : 'border-white/15 bg-void text-ink hover:border-ok/60'
             }`}
           >
-            Winner (+{winnerPreset})
+            Match Winner
           </button>
           <button
             type="button"
-            onClick={() => applyPreset('MVP', mvpPreset)}
+            onClick={() => applyRoleSuggestion('MVP')}
             className={`border px-2.5 py-1 text-[11px] uppercase cursor-pointer ${
-              roleTag === 'MVP' && customDelta === mvpPreset
+              roleTag === 'MVP'
                 ? 'border-cyan bg-cyan/20 text-cyan font-bold'
                 : 'border-white/15 bg-void text-ink hover:border-cyan/60'
             }`}
           >
-            MVP (+{mvpPreset})
+            MVP
           </button>
           {(format === 'battle_royale' || topFraggerIds.length > 0) && (
             <button
               type="button"
-              onClick={() => applyPreset('Most Kills', mostKillsPreset)}
+              onClick={() => applyRoleSuggestion('Most Kills')}
               className={`border px-2.5 py-1 text-[11px] uppercase cursor-pointer ${
-                roleTag === 'Most Kills' && customDelta === mostKillsPreset
+                roleTag === 'Most Kills'
                   ? 'border-warn bg-warn/20 text-warn font-bold'
                   : 'border-white/15 bg-void text-ink hover:border-warn/60'
               }`}
             >
-              Most Kills (+{mostKillsPreset})
+              Most Kills
             </button>
           )}
         </div>
       </div>
 
-      {/* Preset / Custom Controls */}
+      {/* Manual Rating Controls */}
       <div className="grid gap-3 sm:grid-cols-12 items-end">
         <div className="sm:col-span-3">
-          <label className="text-dim uppercase text-[10px] block">+Rating Delta</label>
+          <label className="text-dim uppercase text-[10px] block">+Rating Points</label>
           <input
             type="number"
             min="1"
@@ -233,20 +223,20 @@ export function PostMatchRatingAwardPanel({
           />
         </div>
         <div className="sm:col-span-3">
-          <label className="text-dim uppercase text-[10px] block">Award Role Tag</label>
+          <label className="text-dim uppercase text-[10px] block">Award Tag</label>
           <input
             value={roleTag}
             onChange={(e) => setRoleTag(e.target.value)}
-            placeholder="Winner / MVP / Most Kills"
+            placeholder="Match Winner / MVP / Most Kills"
             className="mt-1 w-full border border-white/15 bg-void px-2.5 py-1.5 text-ink outline-none focus:border-cyan"
           />
         </div>
         <div className="sm:col-span-6">
-          <label className="text-dim uppercase text-[10px] block">Audit Explanation (Optional)</label>
+          <label className="text-dim uppercase text-[10px] block">Reason (Sent to Leaderboard Audit)</label>
           <input
             value={reasonNote}
             onChange={(e) => setReasonNote(e.target.value)}
-            placeholder={`e.g. ${contextLabel} ${roleTag} performance bonus`}
+            placeholder={`e.g. ${contextLabel} — ${roleTag || 'Performance'} award`}
             className="mt-1 w-full border border-white/15 bg-void px-2.5 py-1.5 text-ink outline-none focus:border-cyan"
           />
         </div>

@@ -253,7 +253,7 @@ export function Footer() {
         {/* Left Column: Premium Brand Block */}
         <div className="md:col-span-6 space-y-6">
           <Link to="/" className="group inline-block outline-none select-none">
-            <span className="font-display text-xl font-black tracking-[0.18em] text-white transition-colors duration-300 group-hover:text-cyan">
+            <span className="font-display text-2xl sm:text-3xl font-black tracking-[0.18em] text-white transition-colors duration-300 group-hover:text-cyan">
               AMETHEUS
             </span>
           </Link>

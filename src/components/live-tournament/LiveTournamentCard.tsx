@@ -82,12 +82,12 @@ export function LiveTournamentCard({ tournament, onSelect }: LiveTournamentCardP
               </span>
             )}
 
-            {/* Competition Format Label */}
+            {/* Competition Format Label (Subtle Borderless Esports Tag) */}
             <span
-              className={`border px-2.5 py-1 font-mono text-[10px] uppercase font-bold tracking-wider backdrop-blur-sm ${
+              className={`bg-void/90 px-2.5 py-0.5 font-mono text-[10px] uppercase font-bold tracking-wider backdrop-blur-sm ${
                 tournament.competitionFormat === 'BATTLE_ROYALE'
-                  ? 'border-cyan/50 bg-void/90 text-cyan'
-                  : 'border-magenta/50 bg-void/90 text-magenta'
+                  ? 'text-cyan'
+                  : 'text-magenta'
               }`}
             >
               {tournament.competitionFormat === 'BATTLE_ROYALE' ? 'Battle Royale' : 'Elimination'}
@@ -96,12 +96,12 @@ export function LiveTournamentCard({ tournament, onSelect }: LiveTournamentCardP
 
           {/* Participant Format Bottom Label */}
           <div className="absolute bottom-2 left-3">
-            <span className="border border-white/20 bg-void/90 px-2 py-0.5 font-mono text-[10px] uppercase text-ink/80 backdrop-blur-sm">
+            <span className="bg-void/90 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-ink/85 backdrop-blur-sm">
               {tournament.participantFormat === 'SOLO'
                 ? 'Solo'
                 : String(tournament.participationModeRaw || '').toUpperCase().includes('DUO')
                 ? 'Duo'
-                : 'Squad / Team'}
+                : 'Squad'}
             </span>
           </div>
         </div>
@@ -122,16 +122,16 @@ export function LiveTournamentCard({ tournament, onSelect }: LiveTournamentCardP
           </div>
 
           {/* Meta Specifications */}
-          <div className="grid grid-cols-2 gap-2 border-t border-white/10 pt-3 text-xs font-mono">
+          <div className="grid grid-cols-2 gap-3 border-t border-white/10 pt-3.5 text-xs font-mono tabular-nums">
             <div>
-              <span className="block text-[10px] uppercase text-dim">Schedule</span>
-              <span className="text-ink truncate block" title={formattedDate}>
+              <span className="block text-[10px] uppercase tracking-wider text-dim">Schedule</span>
+              <span className="text-ink truncate block mt-0.5" title={formattedDate}>
                 {formattedDate}
               </span>
             </div>
             <div>
-              <span className="block text-[10px] uppercase text-dim">Contenders</span>
-              <span className="text-ink truncate block">
+              <span className="block text-[10px] uppercase tracking-wider text-dim">Contenders</span>
+              <span className="text-ink truncate block mt-0.5 font-semibold">
                 {tournament.confirmedTeamsRaw ?? tournament.registeredTeams} / {tournament.maxTeamsRaw ?? tournament.maxTeams} {tournament.participantFormat === 'SOLO' ? 'Players' : 'Teams'}
               </span>
             </div>

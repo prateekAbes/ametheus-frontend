@@ -127,7 +127,7 @@ export function LiveBroadcast({
               <span>
                 Teams Alive: <strong className="text-cyan">{teamsAlive}</strong> / {totalTeams}
               </span>
-              {featuredMatch.map_name && <span className="text-dim">Map: {featuredMatch.map_name}</span>}
+              {featuredMatch.map_name && <span className="text-dim">{featuredMatch.map_name}</span>}
             </div>
           ) : (
             <div className="flex items-center gap-3 text-ink font-display text-base uppercase">

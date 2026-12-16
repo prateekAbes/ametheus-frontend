@@ -89,7 +89,7 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
     return 'scheduled'
   }, [engineTour?.status, tournament.lifecycleStatus])
 
-  const isLive = effectiveStatus === 'live'
+  const isLive = Boolean(engineTour?.is_live || effectiveStatus === 'live')
   const isPaused = effectiveStatus === 'paused'
   const isCompleted = effectiveStatus === 'completed'
 
@@ -244,6 +244,21 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
   )
 
   const formatConfig = engineTour?.format_config || {}
+  const customRules = useMemo(
+    () =>
+      Array.isArray(formatConfig.custom_scoring_rules)
+        ? formatConfig.custom_scoring_rules.filter((r) => r && r.id && r.label)
+        : [],
+    [formatConfig],
+  )
+  const finalWinners = useMemo(
+    () => (Array.isArray(engineTour?.final_winners) ? engineTour.final_winners : []),
+    [engineTour?.final_winners],
+  )
+  const tournamentAwards = useMemo(
+    () => (Array.isArray(engineTour?.tournament_awards) ? engineTour.tournament_awards : []),
+    [engineTour?.tournament_awards],
+  )
   const placementTableEntries = useMemo(() => {
     const tbl = formatConfig.points_table || formatConfig.placement_points_table || {}
     return Object.entries(tbl).sort((a, b) => Number(a[0]) - Number(b[0]))
@@ -418,48 +433,69 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
                   )}
 
                   <div className="overflow-x-auto border border-white/10 bg-void">
-                    <table className="w-full text-left font-mono text-xs">
+                    <table className="w-full text-left font-mono text-xs tabular-nums">
                       <thead>
                         <tr className="border-b border-white/10 bg-surface/60 text-dim text-[11px] uppercase">
                           <th className="p-3.5 w-16">Rank</th>
                           <th className="p-3.5">{isSolo ? 'Player' : 'Team'}</th>
                           <th className="p-3.5 text-center">Kills</th>
                           <th className="p-3.5 text-center">Zones Survived</th>
+                          {customRules.length > 0 && (
+                            <th className="p-3.5 text-center">Custom Rules</th>
+                          )}
                           <th className="p-3.5 text-center">Match Points</th>
                           <th className="p-3.5 text-right">Rating</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-white/5">
-                        {(selectedLiveBrRound.standings || []).map((row, idx) => (
-                          <tr
-                            key={row.participant_key || idx}
-                            className={
-                              row.rank === 1
-                                ? 'bg-cyan/5 hover:bg-cyan/10'
-                                : 'hover:bg-white/[0.02]'
-                            }
-                          >
-                            <td className="p-3.5 font-bold text-cyan">#{row.rank || idx + 1}</td>
-                            <td className="p-3.5">
-                              <div className="font-display text-sm font-bold uppercase text-ink">
-                                {row.team_name}
-                              </div>
-                              {isSolo && row.username && row.username !== row.team_name && (
-                                <div className="text-[10px] text-dim">{row.username}</div>
+                        {(selectedLiveBrRound.standings || []).map((row, idx) => {
+                          const alive = row.is_alive !== false && !row.is_eliminated
+                          return (
+                            <tr
+                              key={row.participant_key || idx}
+                              className={
+                                row.rank === 1
+                                  ? 'bg-cyan/5 hover:bg-cyan/10'
+                                  : !alive
+                                  ? 'opacity-75 hover:bg-white/[0.02]'
+                                  : 'hover:bg-white/[0.02]'
+                              }
+                            >
+                              <td className="p-3.5 font-bold text-cyan">#{row.rank || idx + 1}</td>
+                              <td className="p-3.5">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className={`size-1.5 rounded-full shrink-0 ${
+                                      alive ? 'bg-ok' : 'bg-white/25'
+                                    }`}
+                                    aria-hidden="true"
+                                  />
+                                  <span className="font-display text-sm font-bold uppercase text-ink">
+                                    {row.team_name}
+                                  </span>
+                                </div>
+                                {isSolo && row.username && row.username !== row.team_name && (
+                                  <div className="text-[10px] text-dim pl-3.5">{row.username}</div>
+                                )}
+                              </td>
+                              <td className="p-3.5 text-center text-ink">{row.kills ?? 0}</td>
+                              <td className="p-3.5 text-center text-ink">
+                                {row.zones_survived ?? 0}
+                              </td>
+                              {customRules.length > 0 && (
+                                <td className="p-3.5 text-center text-cyan">
+                                  {(row.custom_points ?? 0) > 0 ? `+${row.custom_points}` : 0}
+                                </td>
                               )}
-                            </td>
-                            <td className="p-3.5 text-center text-ink">{row.kills ?? 0}</td>
-                            <td className="p-3.5 text-center text-ink">
-                              {row.zones_survived ?? 0}
-                            </td>
-                            <td className="p-3.5 text-center font-display text-base font-black text-cyan">
-                              {row.total_points ?? 0}
-                            </td>
-                            <td className="p-3.5 text-right font-bold text-ink">
-                              {row.rating ?? 500}
-                            </td>
-                          </tr>
-                        ))}
+                              <td className="p-3.5 text-center font-display text-base font-black text-cyan">
+                                {row.total_points ?? 0}
+                              </td>
+                              <td className="p-3.5 text-right font-bold text-ink">
+                                {row.rating ?? 500}
+                              </td>
+                            </tr>
+                          )
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -572,20 +608,24 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
                 <section className="border border-white/10 bg-surface/40 p-5 sm:p-6 space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
                     <div>
-                      <h2 className="font-display text-xl sm:text-2xl font-black uppercase text-ink">
-                        {selectedMatchDataRound.name}
+                      <h2 className="font-display text-lg sm:text-xl font-black uppercase tracking-wide text-ink">
+                        {isBattleRoyale ? 'Lobby Contenders & Telemetry' : 'Round Matchups & Bracket'}
                       </h2>
-                      {selectedMatchDataRound.notes && (
-                        <p className="font-mono text-xs text-dim mt-1">
-                          {selectedMatchDataRound.notes}
-                        </p>
-                      )}
+                      {selectedMatchDataRound.notes &&
+                        selectedMatchDataRound.notes.replace(/^map\s*:\s*/i, '').trim() && (
+                          <p className="font-mono text-xs text-dim mt-1">
+                            {selectedMatchDataRound.notes.replace(/^map\s*:\s*/i, '').trim()}
+                          </p>
+                        )}
                     </div>
                     <span
                       className={`font-mono text-xs uppercase ${getBoxFreeStatusColor(
                         selectedMatchDataRound.status || 'Scheduled',
                       )}`}
                     >
+                      {(selectedMatchDataRound.status || 'Scheduled').toLowerCase() === 'live' && (
+                        <Dot c="bg-live mr-1.5 inline-block" pulse />
+                      )}
                       {selectedMatchDataRound.status || 'Scheduled'}
                     </span>
                   </div>
@@ -619,7 +659,7 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
                         )
                       }
                       return (
-                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 font-mono text-xs">
+                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 font-mono text-xs tabular-nums">
                           {rows.map((row, idx) => (
                             <div
                               key={row.participant_key || idx}
@@ -643,9 +683,16 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
                                   Pts: <strong className="text-ink">{row.total_points ?? 0}</strong> · Kills:{' '}
                                   <strong className="text-ink">{row.kills ?? 0}</strong>
                                 </span>
-                                {row.rating != null && (
-                                  <span className="text-dim">Rating {row.rating}</span>
-                                )}
+                                <span className="flex items-center gap-2">
+                                  {row.qualified && (
+                                    <span className="text-ok font-bold uppercase text-[10px]">
+                                      ✓ Advancing
+                                    </span>
+                                  )}
+                                  {row.rating != null && (
+                                    <span className="text-dim">Rating {row.rating}</span>
+                                  )}
+                                </span>
                               </div>
                             </div>
                           ))}
@@ -739,10 +786,35 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
         </div>
       )}
 
-      {/* TAB 3: HISTORY (Completed Rounds Selector + Historical Results & Rating Deltas) */}
+      {/* TAB 3: HISTORY (Completed Rounds Selector + Final Winners & Tournament Awards) */}
       {activeTab === 'HISTORY' && (
         <div className="space-y-6">
-          {effectiveChampion &&
+          {finalWinners.length > 0 ? (
+            <div className="border border-ok/40 bg-ok/5 p-5 sm:p-6 space-y-4">
+              <span className="font-mono text-[11px] uppercase tracking-widest text-ok font-bold block">
+                Final Tournament Podium
+              </span>
+              <div className="grid gap-3 sm:grid-cols-3">
+                {finalWinners.map((w, idx) => (
+                  <div
+                    key={`${w.placement || idx}-${w.user_id || idx}`}
+                    className="border border-white/10 bg-void/80 p-4 space-y-1"
+                  >
+                    <span className="font-mono text-[11px] uppercase font-bold text-cyan">
+                      {w.placement || `#${idx + 1}`}
+                    </span>
+                    <div className="font-display text-xl font-black uppercase text-ink truncate">
+                      {w.team_name || w.username || 'Winner'}
+                    </div>
+                    {w.username && w.username !== w.team_name && (
+                      <div className="font-mono text-[11px] text-dim">@{w.username}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            effectiveChampion &&
             (effectiveChampion.team_name || effectiveChampion.name || effectiveChampion.username) && (
               <div className="border border-ok/40 bg-ok/5 px-6 py-5 flex flex-wrap items-center justify-between gap-4">
                 <div>
@@ -761,7 +833,36 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
                   </span>
                 )}
               </div>
-            )}
+            )
+          )}
+
+          {tournamentAwards.length > 0 && (
+            <div className="border border-warn/30 bg-surface/40 p-5 sm:p-6 space-y-4">
+              <span className="font-mono text-[11px] uppercase tracking-widest text-warn font-bold block">
+                Official Tournament Honors
+              </span>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 font-mono text-xs">
+                {tournamentAwards.map((aw) => (
+                  <div
+                    key={aw.award_id}
+                    className="border border-white/10 bg-void p-3.5 space-y-1"
+                  >
+                    <div className="text-[10px] uppercase font-bold text-warn truncate">
+                      {aw.title}
+                    </div>
+                    <div className="font-display text-base font-bold uppercase text-ink truncate">
+                      {aw.display_name || aw.username || aw.player_id}
+                    </div>
+                    {aw.rating_delta > 0 && (
+                      <div className="text-[11px] text-ok font-bold">
+                        +{aw.rating_delta} Leaderboard Rating
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {completedRounds.length === 0 ? (
             <div className="border border-dashed border-white/15 bg-void p-12 text-center font-mono text-xs text-dim">
@@ -808,7 +909,7 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
 
                   {isBattleRoyale ? (
                     <div className="overflow-x-auto border border-white/10 bg-void">
-                      <table className="w-full text-left font-mono text-xs">
+                      <table className="w-full text-left font-mono text-xs tabular-nums">
                         <thead>
                           <tr className="border-b border-white/10 bg-surface/60 text-dim text-[11px] uppercase">
                             <th className="p-3.5 w-16">Rank</th>
@@ -816,6 +917,9 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
                             <th className="p-3.5 text-center">Kills</th>
                             <th className="p-3.5 text-center">Zones</th>
                             <th className="p-3.5 text-center">Placement Pts</th>
+                            {customRules.length > 0 && (
+                              <th className="p-3.5 text-center">Custom Rules</th>
+                            )}
                             <th className="p-3.5 text-center">Total Pts</th>
                             <th className="p-3.5 text-right">Awarded Rating</th>
                           </tr>
@@ -823,7 +927,10 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
                         <tbody className="divide-y divide-white/5">
                           {(selectedHistoryRound.standings || []).length === 0 ? (
                             <tr>
-                              <td colSpan={7} className="p-8 text-center text-dim">
+                              <td
+                                colSpan={customRules.length > 0 ? 8 : 7}
+                                className="p-8 text-center text-dim"
+                              >
                                 No standings archived for this round.
                               </td>
                             </tr>
@@ -853,6 +960,11 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
                                 <td className="p-3.5 text-center text-dim">
                                   {row.placement_points ?? 0}
                                 </td>
+                                {customRules.length > 0 && (
+                                  <td className="p-3.5 text-center text-cyan">
+                                    {(row.custom_points ?? 0) > 0 ? `+${row.custom_points}` : 0}
+                                  </td>
+                                )}
                                 <td className="p-3.5 text-center font-display text-sm font-black text-cyan">
                                   {row.total_points ?? 0}
                                 </td>
@@ -990,7 +1102,7 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
               </h2>
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-3">
+            <div className="grid gap-4 sm:grid-cols-2">
               <div className="border border-white/10 bg-void p-4 space-y-1">
                 <span className="block text-[10px] uppercase text-dim">Competition Format</span>
                 <span className="font-display text-lg font-bold uppercase text-cyan">
@@ -1003,17 +1115,11 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
                   {participationFormatLabel}
                 </span>
               </div>
-              <div className="border border-white/10 bg-void p-4 space-y-1">
-                <span className="block text-[10px] uppercase text-dim">Tournament Capacity</span>
-                <span className="font-display text-lg font-bold uppercase text-ink">
-                  {totalTeams} {isSolo ? 'Players' : 'Teams'}
-                </span>
-              </div>
             </div>
 
             {isBattleRoyale && (
               <div className="space-y-4 border-t border-white/10 pt-4">
-                <div className="grid gap-4 sm:grid-cols-3">
+                <div className="grid gap-4 sm:grid-cols-2">
                   <div className="border border-white/10 bg-void p-4 space-y-1">
                     <span className="block text-[10px] uppercase text-dim">Points per Kill</span>
                     <span className="font-display text-xl font-bold text-cyan">
@@ -1026,21 +1132,33 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
                       +{formatConfig.points_per_zone ?? 0} pts
                     </span>
                   </div>
-                  <div className="border border-white/10 bg-void p-4 space-y-1">
-                    <span className="block text-[10px] uppercase text-dim">Lobby Scoring Formula</span>
-                    <span className="text-ink block">
-                      Kills × {formatConfig.points_per_kill ?? 1} + Zones ×{' '}
-                      {formatConfig.points_per_zone ?? 0} + Placement + Bonus
-                    </span>
-                  </div>
                 </div>
+
+                {customRules.length > 0 && (
+                  <div className="space-y-2">
+                    <span className="block text-[10px] uppercase text-dim">
+                      Custom Scoring Rules
+                    </span>
+                    <div className="grid gap-2 grid-cols-1 sm:grid-cols-3">
+                      {customRules.map((rule) => (
+                        <div
+                          key={rule.id}
+                          className="border border-cyan/25 bg-void px-3.5 py-2.5 flex items-center justify-between"
+                        >
+                          <span className="text-ink font-bold uppercase">{rule.label}</span>
+                          <span className="font-bold text-cyan">+{rule.points} pts</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {placementTableEntries.length > 0 && (
                   <div className="space-y-2">
                     <span className="block text-[10px] uppercase text-dim">
                       Placement Points Breakdown
                     </span>
-                    <div className="grid gap-2 grid-cols-2 sm:grid-cols-4 md:grid-cols-6">
+                    <div className="grid gap-2 grid-cols-2 sm:grid-cols-4 md:grid-cols-6 tabular-nums">
                       {placementTableEntries.map(([rankKey, pts]) => (
                         <div
                           key={rankKey}
@@ -1053,34 +1171,6 @@ export function LiveTournamentDetail({ tournament, onBack }: LiveTournamentDetai
                     </div>
                   </div>
                 )}
-              </div>
-            )}
-
-            {(formatConfig.winner_rating_delta ||
-              formatConfig.mvp_rating_delta ||
-              formatConfig.most_kills_rating_delta) && (
-              <div className="space-y-2 border-t border-white/10 pt-4">
-                <span className="block text-[10px] uppercase text-dim">
-                  Website Leaderboard Rating Awards
-                </span>
-                <div className="flex flex-wrap gap-3">
-                  {formatConfig.winner_rating_delta != null && (
-                    <div className="border border-white/10 bg-void px-3 py-2">
-                      Winner: <strong className="text-ok">+{formatConfig.winner_rating_delta}</strong>
-                    </div>
-                  )}
-                  {formatConfig.mvp_rating_delta != null && (
-                    <div className="border border-white/10 bg-void px-3 py-2">
-                      MVP: <strong className="text-cyan">+{formatConfig.mvp_rating_delta}</strong>
-                    </div>
-                  )}
-                  {formatConfig.most_kills_rating_delta != null && (
-                    <div className="border border-white/10 bg-void px-3 py-2">
-                      Most Kills:{' '}
-                      <strong className="text-warn">+{formatConfig.most_kills_rating_delta}</strong>
-                    </div>
-                  )}
-                </div>
               </div>
             )}
           </section>

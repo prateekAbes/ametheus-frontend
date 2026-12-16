@@ -111,7 +111,7 @@ export function MyMatchPanel({ tournamentId, matches, onUpdated }: MyMatchPanelP
                   <div className="text-dim">
                     Roster Entry: <span className="text-ink font-semibold">{myP.team_name}</span>
                     {myP.slot !== undefined ? ` · Slot ${myP.slot}` : ''}
-                    {m.map_name ? ` · Map: ${m.map_name}` : ''}
+                    {m.map_name ? ` · ${m.map_name}` : ''}
                     {m.scheduled_at ? ` · ${new Date(m.scheduled_at).toLocaleString('en-IN')}` : ''}
                   </div>
                 )}

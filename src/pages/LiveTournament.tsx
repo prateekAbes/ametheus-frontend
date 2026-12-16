@@ -41,7 +41,7 @@ function toLiveTournamentItem(t: Tournament, engineMeta?: EngineTournamentSummar
 
   const stUpper = (engineMeta?.status || norm.status || '').toUpperCase()
   let lifecycleStatus: TournamentLifecycle = 'SCHEDULED'
-  if (['LIVE', 'ONGOING', 'IN_PROGRESS'].includes(stUpper)) {
+  if (engineMeta?.is_live || ['LIVE', 'ONGOING', 'IN_PROGRESS'].includes(stUpper)) {
     lifecycleStatus = 'LIVE'
   } else if (['PAUSED', 'PAUSE', 'ON_HOLD', 'FROZEN'].includes(stUpper)) {
     lifecycleStatus = 'PAUSED'

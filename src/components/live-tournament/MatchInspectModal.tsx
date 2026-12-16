@@ -72,7 +72,7 @@ export function MatchInspectModal({
                 {freshMatch.label || `Match ${freshMatch.match_number}`}
               </h3>
               <div className="text-dim text-[11px] flex flex-wrap gap-3">
-                {freshMatch.map_name && <span>Map: {freshMatch.map_name}</span>}
+                {freshMatch.map_name && <span>{freshMatch.map_name}</span>}
                 {freshMatch.game_mode && <span>Mode: {freshMatch.game_mode}</span>}
                 {freshMatch.scheduled_at && (
                   <span>Scheduled: {new Date(freshMatch.scheduled_at).toLocaleString('en-IN')}</span>
