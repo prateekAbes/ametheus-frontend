@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { WS_TICKER_PATH, buildWebSocketTickerUrl } from './apiClient.ts'
+import { ApiError, WS_TICKER_PATH, apiClient, buildWebSocketTickerUrl, parseRetryAfterSeconds } from './apiClient.ts'
 
 test('buildWebSocketTickerUrl normalizes base URLs consistently to /api/v1/ws/ticker', () => {
   assert.equal(WS_TICKER_PATH, '/api/v1/ws/ticker')
@@ -28,4 +28,57 @@ test('buildWebSocketTickerUrl normalizes base URLs consistently to /api/v1/ws/ti
     buildWebSocketTickerUrl(''),
     'wss://api.ametheus.games/api/v1/ws/ticker',
   )
+})
+
+test('apiClient deduplicates identical concurrent GET requests and skips retries on 429', async () => {
+  const origFetch = globalThis.fetch
+  let fetchCalls = 0
+  let releaseResponse: () => void = () => {}
+
+  globalThis.fetch = (async () => {
+    fetchCalls += 1
+    await new Promise<void>((resolve) => {
+      releaseResponse = resolve
+    })
+    return new Response(JSON.stringify({ ok: true, count: fetchCalls }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const p1 = apiClient<{ ok: boolean; count: number }>('/games')
+    const p2 = apiClient<{ ok: boolean; count: number }>('/api/v1/games/')
+    // Allow microtasks to enter fetch
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(fetchCalls, 1)
+    releaseResponse()
+    const [r1, r2] = await Promise.all([p1, p2])
+    assert.deepEqual(r1, { ok: true, count: 1 })
+    assert.deepEqual(r2, { ok: true, count: 1 })
+
+    // A subsequent sequential call executes fresh instead of stale-caching forever
+    let secondCalls = 0
+    globalThis.fetch = (async () => {
+      secondCalls += 1
+      return new Response(JSON.stringify({ detail: 'Rate limit hit' }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': '12' },
+      })
+    }) as typeof fetch
+
+    await assert.rejects(
+      () => apiClient('/games'),
+      (err: unknown) => {
+        assert.ok(err instanceof ApiError)
+        assert.equal(err.statusCode, 429)
+        assert.equal(err.retryAfterSeconds, 12)
+        return true
+      },
+    )
+    assert.equal(secondCalls, 1)
+    assert.equal(parseRetryAfterSeconds('7'), 7)
+  } finally {
+    globalThis.fetch = origFetch
+  }
 })

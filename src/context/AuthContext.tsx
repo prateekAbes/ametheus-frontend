@@ -97,11 +97,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const isSyncingRef = React.useRef(false)
   const syncedUserIdRef = React.useRef<string | null>(null)
+  const syncPromiseRef = React.useRef<{ userId: string; promise: Promise<UserProfile | null> } | null>(null)
+  const rateLimitedUntilRef = React.useRef<number>(0)
+  const profileRef = React.useRef<UserProfile | null>(profile)
   const clerkRef = React.useRef(clerk)
   const clerkSignedInRef = React.useRef(Boolean(clerkSignedIn))
   const getTokenRef = React.useRef(getToken)
   const userEmailRef = React.useRef<string | null>(user?.primaryEmailAddress?.emailAddress || null)
 
+  profileRef.current = profile
   clerkRef.current = clerk
   clerkSignedInRef.current = Boolean(clerkSignedIn)
   getTokenRef.current = getToken
@@ -168,26 +172,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // 1. Not signed in with Clerk: clear profile
       if (!clerkSignedIn || !user) {
         syncedUserIdRef.current = null
+        syncPromiseRef.current = null
+        rateLimitedUntilRef.current = 0
         isSyncingRef.current = false
         setProfile(null)
         setIsLoading(false)
         return null
       }
 
-      // If already synced this specific user and not forcing, skip duplicate network call
-      if (syncedUserIdRef.current === user.id && !forceSync && profile) {
+      // If already synced this specific user during this session and not forcing, reuse cached profile
+      if (syncedUserIdRef.current === user.id && !forceSync && profileRef.current) {
         setIsLoading(false)
-        return profile
+        return profileRef.current
       }
 
-      // If a sync is already in-flight and not forcing, skip duplicate call
-      if (isSyncingRef.current && !forceSync) {
-        return profile
+      // If an auth sync for this user is already in-flight, await the shared promise cleanly
+      if (syncPromiseRef.current?.userId === user.id && !forceSync) {
+        return await syncPromiseRef.current.promise
+      }
+
+      // Respect temporary 429 cooldown instead of immediately looping /auth/sync or /auth/me
+      if (!forceSync && Date.now() < rateLimitedUntilRef.current) {
+        setIsLoading(false)
+        return profileRef.current
       }
 
       isSyncingRef.current = true
-
-      try {
+      const runSync = async (): Promise<UserProfile | null> => {
         const storageKey = `ametheus_user_profile_${user.id}`
         const userEmail =
           user.primaryEmailAddress?.emailAddress ||
@@ -253,7 +264,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         // 3. Authoritative sync with backend MongoDB
         try {
-          const token = await getToken()
+          const token = await getTokenRef.current()
           if (token) {
             const synced = await syncUser(
               {
@@ -277,7 +288,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               const finalProfile: UserProfile = {
                 ...synced,
                 email: cleanEmail,
-                avatar_url: synced.avatar_url ? resolveMediaUrl(synced.avatar_url) : (profile?.avatar_url || ''),
+                avatar_url: synced.avatar_url ? resolveMediaUrl(synced.avatar_url) : (profileRef.current?.avatar_url || ''),
                 google_avatar_url: synced.google_avatar_url || incomingGooglePic,
                 role: canonical as any,
               }
@@ -289,39 +300,45 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               return finalProfile
             }
           }
-        } catch (syncErr) {
-          // Fallback: try fetching /auth/me with explicit token
-          try {
-            const token = await getToken()
-            const me = await getCurrentUserProfile(token)
-            if (me && me.id) {
-              const metaCanonical = normalizeRole(metadataRole, userEmail)
-              const backendCanonical = normalizeRole(me.role, userEmail)
-              const canonical = pickHigherRole(metaCanonical, backendCanonical)
-              const cleanEmail =
-                user.primaryEmailAddress?.emailAddress ||
-                (me.email && !me.email.endsWith('@ametheus.gg') ? me.email : userEmail)
-              const finalProfile: UserProfile = {
-                ...me,
-                email: cleanEmail,
-                avatar_url: me.avatar_url ? resolveMediaUrl(me.avatar_url) : (profile?.avatar_url || ''),
-                google_avatar_url: me.google_avatar_url || incomingGooglePic,
-                role: canonical as any,
+        } catch (syncErr: any) {
+          // On 429 rate-limit, enforce Retry-After cooldown and do NOT fire extra /auth/me fallback
+          if (syncErr?.statusCode === 429) {
+            const retrySec = Number(syncErr?.retryAfterSeconds) || 5
+            rateLimitedUntilRef.current = Date.now() + retrySec * 1000
+          } else {
+            // Non-429 fallback: try fetching /auth/me with explicit token
+            try {
+              const token = await getTokenRef.current()
+              const me = await getCurrentUserProfile(token)
+              if (me && me.id) {
+                const metaCanonical = normalizeRole(metadataRole, userEmail)
+                const backendCanonical = normalizeRole(me.role, userEmail)
+                const canonical = pickHigherRole(metaCanonical, backendCanonical)
+                const cleanEmail =
+                  user.primaryEmailAddress?.emailAddress ||
+                  (me.email && !me.email.endsWith('@ametheus.gg') ? me.email : userEmail)
+                const finalProfile: UserProfile = {
+                  ...me,
+                  email: cleanEmail,
+                  avatar_url: me.avatar_url ? resolveMediaUrl(me.avatar_url) : (profileRef.current?.avatar_url || ''),
+                  google_avatar_url: me.google_avatar_url || incomingGooglePic,
+                  role: canonical as any,
+                }
+                syncedUserIdRef.current = user.id
+                setProfile(finalProfile)
+                try {
+                  localStorage.setItem(storageKey, JSON.stringify(finalProfile))
+                } catch {}
+                return finalProfile
               }
-              syncedUserIdRef.current = user.id
-              setProfile(finalProfile)
-              try {
-                localStorage.setItem(storageKey, JSON.stringify(finalProfile))
-              } catch {}
-              return finalProfile
-            }
-          } catch {}
+            } catch {}
+          }
         }
 
         // 4. Offline / network fallback: construct authoritative fallback profile
         const fallbackCanonical = normalizeRole(metadataRole, userEmail)
         const fallbackProfile: UserProfile = {
-          ...(profile || {
+          ...(profileRef.current || {
             id: user.id,
             clerk_user_id: user.id,
             email: userEmail,
@@ -343,10 +360,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfile(fallbackProfile)
         syncedUserIdRef.current = user.id
         return fallbackProfile
-      } finally {
+      }
+
+      const activePromise = runSync().finally(() => {
+        if (syncPromiseRef.current?.promise === activePromise) {
+          syncPromiseRef.current = null
+        }
         isSyncingRef.current = false
         setIsLoading(false)
-      }
+      })
+      syncPromiseRef.current = { userId: user.id, promise: activePromise }
+      return await activePromise
     },
     [
       isAuthLoaded,
@@ -356,7 +380,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       user?.username,
       (user?.unsafeMetadata as any)?.username,
       user?.primaryEmailAddress?.emailAddress,
-      getToken,
     ]
   )
 

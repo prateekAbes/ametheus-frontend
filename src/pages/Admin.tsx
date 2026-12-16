@@ -866,114 +866,261 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
   const [diagnosticService, setDiagnosticService] = useState<'support' | 'noreply' | 'official'>('support')
   const [diagnosticResult, setDiagnosticResult] = useState<any | null>(null)
 
-  const loadData = async () => {
-    setLoading(true)
-    try {
-      const [
-        s,
-        u,
-        p,
-        pArch,
-        g,
-        l,
-        lCount,
-        tList,
-        fTour,
-        upiList,
-        payList,
-        winnersList,
-        tixList,
-        regList,
-        eStat,
-        dispList,
-        genreList,
-        revList,
-        sUsers,
-        mReqs,
-        orgEmails,
-        teams,
-        offHist,
-        notifs,
-        crestList,
-        sCounts,
-        revAnalytics,
-      ] = await Promise.all([
-        getAdminStats().catch(() => null),
-        getAdminUsers().catch(() => []),
-        getPendingPayments().catch(() => []),
-        getAdminPayments(undefined, true).catch(() => []),
-        getGames().catch(() => []),
-        getAuditLogs({ limit: auditLimit, skip: 0 }).catch(() => []),
-        getAuditLogsCount().catch(() => ({ total: 0 })),
-        getMyOrganizedTournaments().catch(() => getTournaments({ include_drafts: true, status: 'ALL' }).catch(() => [])),
-        getFeaturedTournament().catch(() => null),
-        getAdminUpiAccounts().catch(() => []),
-        getAdminPayouts().catch(() => []),
-        getLatestTournamentWinners(20).catch(() => []),
-        getAdminSupportTickets({
-          limit: SUPPORT_PAGE_SIZE,
-          skip: (Math.max(1, supportPageRef.current) - 1) * SUPPORT_PAGE_SIZE,
-          is_archived: supportShowArchivedRef.current,
-          search: supportSearchTermRef.current.trim() || undefined,
-        }).catch(() => ({ tickets: [], total: 0 })),
-        getRegulations().catch(() => []),
-        getEmailSystemStatusAdmin().catch(() => null),
-        getDisputes().catch(() => []),
-        getGenres(true).catch(() => []),
-        getAdminReviews().catch(() => []),
-        getUsersWithSupportTickets(supportSearchTermRef.current.trim() || undefined, supportShowArchivedRef.current).catch(() => []),
-        getAdminMatchRequests().catch(() => []),
-        getAdminOrganizerEmails().catch(() => []),
-        apiClient<any[]>('/teams').catch(() => []),
-        getOfficialEmailHistoryAdmin().catch(() => ({ total: 0, items: [] })),
-        getAdminPlatformNotifications({ limit: 50, skip: 0 }).catch(() => ({ items: [], total: 0 })),
-        getAllCrestsAdmin().catch(() => []),
-        getAdminSupportTicketCounts().catch(() => ({ active: 0, archived: 0, total: 0 })),
-        getRegistrationRevenueAnalytics({ time_range: revenueTimeRange }).catch(() => null),
-      ])
+  type AdminDatasetKey =
+    | 'stats'
+    | 'users'
+    | 'payments'
+    | 'archivedPayments'
+    | 'games'
+    | 'genres'
+    | 'tournaments'
+    | 'logs'
+    | 'upiAccounts'
+    | 'payouts'
+    | 'regulations'
+    | 'emailStatus'
+    | 'disputes'
+    | 'adminReviews'
+    | 'matchRequests'
+    | 'organizerEmails'
+    | 'teamsList'
+    | 'officialHistory'
+    | 'platformNotifications'
+    | 'adminCrests'
+    | 'supportCounts'
+    | 'revenueAnalytics'
 
-      if (s) setStats(s)
-      setUsers(Array.isArray(u) ? u : ((u as any)?.users || []))
-      setPayments(Array.isArray(p) ? p : ((p as any)?.payments || []))
-      setArchivedPayments(Array.isArray(pArch) ? pArch : [])
-      setGames(Array.isArray(g) ? g : ((g as any)?.games || []))
-      setLogs(Array.isArray(l) ? l : [])
-      setAuditTotal(lCount?.total || (Array.isArray(l) ? l.length : 0))
-      setPlatformNotifications(notifs?.items || [])
-      setPlatformNotifTotal(notifs?.total || 0)
-      setTournaments(Array.isArray(tList) ? tList : ((tList as any)?.tournaments || []))
-      setFeaturedTour(fTour)
-      setUpiAccounts(Array.isArray(upiList) ? upiList : [])
-      setPayouts(Array.isArray(payList) ? payList : [])
-      setLatestWinners(Array.isArray(winnersList) ? winnersList : [])
-      const resolvedTix = Array.isArray(tixList) ? tixList : ((tixList as any)?.tickets || [])
-      setTickets(resolvedTix)
-      if (!Array.isArray(tixList) && typeof (tixList as any)?.total === 'number') {
-        setSupportTotalTickets((tixList as any).total)
-      }
-      if (sCounts) setSupportTicketCounts(sCounts)
-      if (revAnalytics) setRevenueAnalytics(revAnalytics)
-      setRegulations(Array.isArray(regList) ? regList : [])
-      setEmailStatus(eStat)
-      setDisputes(Array.isArray(dispList) ? dispList : [])
-      setGenres(genreList)
-      setAdminReviews(revList)
-      setSupportUsers(sUsers)
-      setMatchRequests(mReqs)
-      setOrganizerEmailThreads(orgEmails)
-      setTeamsList(teams || [])
-      setOfficialHistory(offHist?.items || [])
-      setAdminCrests(crestList || [])
-
-      if (fTour) {
-        setSelectedFeaturedId(fTour.id || fTour.slug)
-      } else if (tList.length > 0) {
-        setSelectedFeaturedId(tList[0].id || tList[0].slug)
-      }
-    } finally {
-      setLoading(false)
-    }
+  const ADMIN_TAB_DATASETS: Record<(typeof TABS)[number], AdminDatasetKey[]> = {
+    'OVERVIEW': ['stats', 'payments', 'supportCounts'],
+    'MEDIA & ARTWORK MANAGER': ['games', 'tournaments'],
+    'TOURNAMENTS': ['tournaments', 'games'],
+    'LIVE TOURNAMENT': ['games', 'tournaments'],
+    'RATING MANAGEMENT': [],
+    'ORGANIZER MATCH REQUESTS': ['matchRequests'],
+    'ORGANIZER EMAILS': ['organizerEmails'],
+    'FEATURED TOURNAMENT': ['tournaments'],
+    'GAMES CATALOG': ['games', 'genres'],
+    'GENRES & CATEGORIES': ['games', 'genres'],
+    'REVIEWS MODERATION': ['adminReviews'],
+    'PLAYER CRESTS': ['adminCrests'],
+    'USERS & ROLES': ['users'],
+    'PENDING PAYMENTS': ['tournaments', 'archivedPayments', 'revenueAnalytics'],
+    'UPI & QR ACCOUNTS': ['upiAccounts'],
+    'PAYOUTS LEDGER': ['payouts'],
+    'SUPPORT TICKETS': [],
+    'RULES & REGULATIONS': ['regulations', 'games'],
+    'EMAIL COMMUNICATIONS': ['users', 'games', 'emailStatus', 'teamsList', 'officialHistory'],
+    'NOTIFICATION CMS': ['users', 'games', 'tournaments', 'platformNotifications'],
+    'DISPUTES & QUEUE': ['disputes'],
+    'AUDIT LOGS': ['logs'],
+    'SMTP RELAY DIAGNOSTICS': ['emailStatus'],
   }
+
+  const loadedDatasetsRef = useRef<Set<AdminDatasetKey>>(new Set())
+  const inFlightDatasetsRef = useRef<Map<AdminDatasetKey, Promise<void>>>(new Map())
+
+  const fetchSingleDataset = useCallback(
+    async (key: AdminDatasetKey, force = false): Promise<void> => {
+      if (!force && loadedDatasetsRef.current.has(key)) return
+      const existing = inFlightDatasetsRef.current.get(key)
+      if (existing) {
+        await existing
+        return
+      }
+      const run = (async () => {
+        const safe = async <T,>(p: Promise<T>, fallback: T): Promise<T> => {
+          try {
+            return await p
+          } catch (err: any) {
+            if (err?.statusCode === 429) throw err
+            return fallback
+          }
+        }
+        switch (key) {
+          case 'stats': {
+            const s = await safe(getAdminStats(), null as AdminStats | null)
+            if (s) setStats(s)
+            break
+          }
+          case 'users': {
+            const u = await safe(getAdminUsers(), [])
+            setUsers(Array.isArray(u) ? u : ((u as any)?.users || []))
+            break
+          }
+          case 'payments': {
+            const p = await safe(getPendingPayments(), [])
+            setPayments(Array.isArray(p) ? p : ((p as any)?.payments || []))
+            break
+          }
+          case 'archivedPayments': {
+            const pArch = await safe(getAdminPayments(undefined, true), [])
+            setArchivedPayments(Array.isArray(pArch) ? pArch : [])
+            break
+          }
+          case 'games': {
+            const g = await safe(getGames(), [])
+            setGames(Array.isArray(g) ? g : ((g as any)?.games || []))
+            break
+          }
+          case 'genres': {
+            const genreList = await safe(getGenres(true), [])
+            setGenres(genreList)
+            break
+          }
+          case 'tournaments': {
+            const [tList, fTour] = await Promise.all([
+              safe(getMyOrganizedTournaments().catch(() => getTournaments({ include_drafts: true, status: 'ALL' })), []),
+              safe(getFeaturedTournament(), null),
+            ])
+            const normalizedT = Array.isArray(tList) ? tList : ((tList as any)?.tournaments || [])
+            setTournaments(normalizedT)
+            setFeaturedTour(fTour)
+            if (fTour) {
+              setSelectedFeaturedId(fTour.id || fTour.slug)
+            } else if (normalizedT.length > 0) {
+              setSelectedFeaturedId(normalizedT[0].id || normalizedT[0].slug)
+            }
+            break
+          }
+          case 'logs': {
+            const [l, lCount] = await Promise.all([
+              safe(getAuditLogs({ limit: auditLimit, skip: 0 }), []),
+              safe(getAuditLogsCount(), { total: 0 }),
+            ])
+            const arr = Array.isArray(l) ? l : []
+            setLogs(arr)
+            setAuditTotal(lCount?.total || arr.length)
+            break
+          }
+          case 'upiAccounts': {
+            const upiList = await safe(getAdminUpiAccounts(), [])
+            setUpiAccounts(Array.isArray(upiList) ? upiList : [])
+            break
+          }
+          case 'payouts': {
+            const [payList, winnersList] = await Promise.all([
+              safe(getAdminPayouts(), []),
+              safe(getLatestTournamentWinners(20), []),
+            ])
+            setPayouts(Array.isArray(payList) ? payList : [])
+            setLatestWinners(Array.isArray(winnersList) ? winnersList : [])
+            break
+          }
+          case 'regulations': {
+            const regList = await safe(getRegulations(), [])
+            setRegulations(Array.isArray(regList) ? regList : [])
+            break
+          }
+          case 'emailStatus': {
+            const eStat = await safe(getEmailSystemStatusAdmin(), null)
+            setEmailStatus(eStat)
+            break
+          }
+          case 'disputes': {
+            const dispList = await safe(getDisputes(), [])
+            setDisputes(Array.isArray(dispList) ? dispList : [])
+            break
+          }
+          case 'adminReviews': {
+            const revList = await safe(getAdminReviews(), [])
+            setAdminReviews(revList)
+            break
+          }
+          case 'matchRequests': {
+            const mReqs = await safe(getAdminMatchRequests(), [])
+            setMatchRequests(mReqs)
+            break
+          }
+          case 'organizerEmails': {
+            const orgEmails = await safe(getAdminOrganizerEmails(), [])
+            setOrganizerEmailThreads(orgEmails)
+            break
+          }
+          case 'teamsList': {
+            const teams = await safe(apiClient<any[]>('/teams'), [])
+            setTeamsList(teams || [])
+            break
+          }
+          case 'officialHistory': {
+            const offHist = await safe(getOfficialEmailHistoryAdmin(), { total: 0, items: [] })
+            setOfficialHistory(offHist?.items || [])
+            break
+          }
+          case 'platformNotifications': {
+            const notifs = await safe(getAdminPlatformNotifications({ limit: 50, skip: 0 }), { items: [], total: 0 })
+            setPlatformNotifications(notifs?.items || [])
+            setPlatformNotifTotal(notifs?.total || 0)
+            break
+          }
+          case 'adminCrests': {
+            const crestList = await safe(getAllCrestsAdmin(), [])
+            setAdminCrests(crestList || [])
+            break
+          }
+          case 'supportCounts': {
+            const sCounts = await safe(getAdminSupportTicketCounts(), { active: 0, archived: 0, total: 0 })
+            if (sCounts) setSupportTicketCounts(sCounts)
+            break
+          }
+          case 'revenueAnalytics': {
+            const revAnalytics = await safe(getRegistrationRevenueAnalytics({ time_range: revenueTimeRange }), null)
+            if (revAnalytics) setRevenueAnalytics(revAnalytics)
+            break
+          }
+        }
+        loadedDatasetsRef.current.add(key)
+      })().finally(() => {
+        inFlightDatasetsRef.current.delete(key)
+      })
+      inFlightDatasetsRef.current.set(key, run)
+      await run
+    },
+    [auditLimit, revenueTimeRange]
+  )
+
+  const loadTabData = useCallback(
+    async (targetTab: (typeof TABS)[number], force = false) => {
+      if (force) {
+        loadedDatasetsRef.current.clear()
+      }
+      const keys = Array.from(new Set<AdminDatasetKey>([
+        ...(ADMIN_TAB_DATASETS[targetTab] || []),
+        ...(force ? (['stats'] as AdminDatasetKey[]) : []),
+      ]))
+      if (keys.length === 0) {
+        setLoading(false)
+        return
+      }
+      setLoading(true)
+      try {
+        const results = await Promise.allSettled(keys.map((k) => fetchSingleDataset(k, force)))
+        const hit429 = results.some(
+          (r) => r.status === 'rejected' && (r.reason as any)?.statusCode === 429
+        )
+        if (hit429) {
+          showToast('Rate limit reached. Please wait a few seconds before refreshing.')
+        }
+      } finally {
+        setLoading(false)
+      }
+    },
+    [fetchSingleDataset]
+  )
+
+  const loadData = useCallback(
+    async (forceRefresh: boolean | unknown = false) => {
+      const isManualSync = forceRefresh === true
+      await loadTabData(tab, true)
+      if (isManualSync) {
+        if (tab === 'PENDING PAYMENTS') {
+          void fetchFilteredPayments()
+        } else if (tab === 'SUPPORT TICKETS') {
+          void loadSupportTicketsData(supportShowArchivedRef.current, supportSearchTermRef.current, supportPageRef.current)
+        }
+      }
+    },
+    [tab, loadTabData]
+  )
 
   const handleTimeRangeChange = async (newRange: string) => {
     setRevenueTimeRange(newRange)
@@ -1060,9 +1207,9 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
 
   useEffect(() => {
     if (isSuperAdmin) {
-      loadData()
+      void loadTabData(tab, false)
     }
-  }, [isSuperAdmin])
+  }, [isSuperAdmin, tab, loadTabData])
 
   const showToast = (msg: string) => {
     setActionMsg(msg)
@@ -2220,7 +2367,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
 
           <div className="flex gap-3">
             <button
-              onClick={loadData}
+              onClick={() => void loadData(true)}
               className="border border-white/20 bg-surface px-4 py-2 font-mono text-xs uppercase hover:border-cyan hover:text-cyan transition-colors"
             >
               Sync Live State
@@ -2287,7 +2434,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
               <Panel className="p-6">
                 <Hud className="text-cyan">TOURNAMENTS HUB</Hud>
                 <h3 className="mt-2 font-display text-2xl font-black uppercase truncate">
-                  {tournaments.length} Tournaments
+                  {tournaments.length || stats?.total_tournaments || 0} Tournaments
                 </h3>
                 <p className="text-xs text-dim mt-1 font-mono">Create, lock rosters, generate brackets, publish.</p>
                 <div className="mt-4">
@@ -2310,7 +2457,7 @@ export default function Admin({ initialTab }: { initialTab?: (typeof TABS)[numbe
 
               <Panel className="p-6">
                 <Hud className="text-ok">SUPPORT TICKETS</Hud>
-                <h3 className="mt-2 font-display text-2xl font-black uppercase text-ok">{tickets?.length || 0} Active</h3>
+                <h3 className="mt-2 font-display text-2xl font-black uppercase text-ok">{tickets.length > 0 ? tickets.length : supportTicketCounts.active} Active</h3>
                 <p className="text-xs text-dim mt-1 font-mono">Customer inquiries and payment disputes.</p>
                 <div className="mt-4">
                   <button onClick={() => setTab('SUPPORT TICKETS')} className="border border-ok/40 bg-ok/10 px-3 py-1.5 font-mono text-xs uppercase text-ok hover:bg-ok/20 transition-colors">

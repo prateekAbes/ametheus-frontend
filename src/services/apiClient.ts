@@ -105,8 +105,9 @@ export interface ApiErrorResponse {
 export class ApiError extends Error {
   statusCode: number
   data: ApiErrorResponse
+  retryAfterSeconds?: number
 
-  constructor(statusCode: number, data: ApiErrorResponse) {
+  constructor(statusCode: number, data: ApiErrorResponse, retryAfterSeconds?: number) {
     let message = ''
     if (statusCode === 0) {
       message = 'Unable to connect. Please check your internet connection and try again.'
@@ -135,6 +136,8 @@ export class ApiError extends Error {
       message = 'You do not have permission to perform this action.'
     } else if (statusCode === 404) {
       message = 'The requested resource was not found.'
+    } else if (statusCode === 429) {
+      message = 'Too many requests. Please wait a moment and try again.'
     } else if (statusCode >= 500) {
       message = 'The service encountered an error. Please try again shortly.'
     } else {
@@ -144,7 +147,24 @@ export class ApiError extends Error {
     this.name = 'ApiError'
     this.statusCode = statusCode
     this.data = data
+    this.retryAfterSeconds = retryAfterSeconds
   }
+}
+
+export function parseRetryAfterSeconds(headerVal: string | null): number | undefined {
+  if (!headerVal) return undefined
+  const trimmed = headerVal.trim()
+  if (!trimmed) return undefined
+  const num = Number(trimmed)
+  if (Number.isFinite(num) && num > 0) {
+    return Math.ceil(num)
+  }
+  const dateMs = Date.parse(trimmed)
+  if (Number.isFinite(dateMs)) {
+    const diffSec = Math.ceil((dateMs - Date.now()) / 1000)
+    return diffSec > 0 ? diffSec : 1
+  }
+  return undefined
 }
 
 let authTokenGetter: ((options?: { skipCache?: boolean }) => Promise<string | null>) | null = null
@@ -170,7 +190,8 @@ export async function fetchAuthorizedBlob(urlOrEndpoint: string): Promise<{ blob
   }
   const resp = await fetch(targetUrl, { headers, cache: 'no-store' })
   if (!resp.ok) {
-    throw new ApiError(resp.status, { message: `Failed to open attachment (${resp.status})` })
+    const retryAfter = parseRetryAfterSeconds(resp.headers.get('Retry-After'))
+    throw new ApiError(resp.status, { message: `Failed to open attachment (${resp.status})` }, retryAfter)
   }
   const blob = await resp.blob()
   const contentType = resp.headers.get('content-type') || blob.type || 'application/octet-stream'
@@ -219,6 +240,78 @@ function isProtectedEndpoint(endpoint: string, method: string = 'GET'): boolean 
   }
 
   return false
+}
+
+const inFlightGetRequests = new Map<string, Promise<unknown>>()
+
+async function executeJsonRequest<T>(
+  url: string,
+  endpoint: string,
+  options: RequestInit & { _isRetry?: boolean },
+  headers: Record<string, string>,
+): Promise<T> {
+  const { _isRetry, ...fetchOptions } = options
+
+  const shouldAttachTimeout = !fetchOptions.signal
+  const timeoutMs = fetchOptions.body instanceof FormData ? 60000 : 15000
+  const abortController = shouldAttachTimeout ? new AbortController() : null
+  const timeoutHandle = abortController
+    ? setTimeout(() => abortController.abort(), timeoutMs)
+    : null
+
+  let response: Response
+  try {
+    response = await fetch(url, {
+      ...fetchOptions,
+      headers,
+      signal: fetchOptions.signal || abortController?.signal,
+    })
+  } catch (netErr: any) {
+    console.error(`[API Network Error] ${fetchOptions.method || 'GET'} ${endpoint}:`, netErr)
+    const isAbort = netErr?.name === 'AbortError'
+    throw new ApiError(0, {
+      message: isAbort
+        ? 'Request timed out. Please check your connection and try again.'
+        : 'Unable to connect. Please check your internet connection and try again.',
+      code: isAbort ? 'TIMEOUT_ERROR' : 'NETWORK_ERROR',
+    })
+  } finally {
+    if (timeoutHandle !== null) clearTimeout(timeoutHandle)
+  }
+
+  // Never retry 429 Too Many Requests blindly; surface Retry-After directly to callers.
+  if (response.status === 429) {
+    const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get('Retry-After'))
+    const errorData = (await response.json().catch(() => ({}))) as ApiErrorResponse
+    throw new ApiError(429, errorData, retryAfterSeconds)
+  }
+
+  // If unauthorized and we haven't retried yet, request a fresh token once
+  if (response.status === 401 && authTokenGetter && !_isRetry) {
+    try {
+      const freshToken = await authTokenGetter({ skipCache: true })
+      const currentToken = headers['Authorization']
+        ? headers['Authorization'].replace(/^Bearer\s+/i, '').trim()
+        : null
+      if (freshToken && freshToken !== currentToken) {
+        headers['Authorization'] = `Bearer ${freshToken}`
+        return await apiClient<T>(endpoint, {
+          ...options,
+          _isRetry: true,
+          headers,
+        })
+      }
+    } catch {
+      // Fall through to error handler
+    }
+  }
+
+  if (!response.ok) {
+    const errorData = (await response.json().catch(() => ({}))) as ApiErrorResponse
+    throw new ApiError(response.status, errorData)
+  }
+
+  return response.json()
 }
 
 export async function apiClient<T>(
@@ -284,59 +377,20 @@ export async function apiClient<T>(
     })
   }
 
-  const { _isRetry, ...fetchOptions } = options
-
-  const shouldAttachTimeout = !fetchOptions.signal
-  const timeoutMs = fetchOptions.body instanceof FormData ? 60000 : 15000
-  const abortController = shouldAttachTimeout ? new AbortController() : null
-  const timeoutHandle = abortController
-    ? setTimeout(() => abortController.abort(), timeoutMs)
-    : null
-
-  let response: Response
-  try {
-    response = await fetch(url, {
-      ...fetchOptions,
-      headers,
-      signal: fetchOptions.signal || abortController?.signal,
-    })
-  } catch (netErr: any) {
-    console.error(`[API Network Error] ${fetchOptions.method || 'GET'} ${endpoint}:`, netErr)
-    const isAbort = netErr?.name === 'AbortError'
-    throw new ApiError(0, {
-      message: isAbort
-        ? 'Request timed out. Please check your connection and try again.'
-        : 'Unable to connect. Please check your internet connection and try again.',
-      code: isAbort ? 'TIMEOUT_ERROR' : 'NETWORK_ERROR',
-    })
-  } finally {
-    if (timeoutHandle !== null) clearTimeout(timeoutHandle)
-  }
-
-  // If unauthorized and we haven't retried yet, request a fresh token
-  if (response.status === 401 && authTokenGetter && !_isRetry) {
-    try {
-      const freshToken = await authTokenGetter({ skipCache: true })
-      const currentToken = headers['Authorization']
-        ? headers['Authorization'].replace(/^Bearer\s+/i, '').trim()
-        : null
-      if (freshToken && freshToken !== currentToken) {
-        headers['Authorization'] = `Bearer ${freshToken}`
-        return await apiClient<T>(endpoint, {
-          ...options,
-          _isRetry: true,
-          headers,
-        })
-      }
-    } catch {
-      // Fall through to error handler
+  // Coalesce identical concurrent GET requests unless caller supplied an AbortSignal or 401 retry
+  const canDeduplicate = method === 'GET' && !options.signal && !options._isRetry
+  if (canDeduplicate) {
+    const dedupeKey = `${url}::${headers['Authorization'] || ''}::${headers['X-User-Email'] || ''}::${options.cache || ''}`
+    const existing = inFlightGetRequests.get(dedupeKey)
+    if (existing) {
+      return existing as Promise<T>
     }
+    const requestPromise = executeJsonRequest<T>(url, endpoint, options, headers).finally(() => {
+      inFlightGetRequests.delete(dedupeKey)
+    })
+    inFlightGetRequests.set(dedupeKey, requestPromise)
+    return requestPromise
   }
 
-  if (!response.ok) {
-    const errorData = (await response.json().catch(() => ({}))) as ApiErrorResponse
-    throw new ApiError(response.status, errorData)
-  }
-
-  return response.json()
+  return executeJsonRequest<T>(url, endpoint, options, headers)
 }

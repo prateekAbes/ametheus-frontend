@@ -46,16 +46,27 @@ export async function checkUsernameAvailability(username: string): Promise<Usern
   return apiClient<UsernameCheckResponse>(`/auth/check-username?username=${encodeURIComponent(username)}`)
 }
 
+const inFlightSyncCalls = new Map<string, Promise<UserProfile>>()
+
 export async function syncUser(payload: UserSyncPayload, token?: string | null): Promise<UserProfile> {
+  const dedupeKey = `${payload.clerk_user_id}::${payload.username}::${payload.email}`
+  const existing = inFlightSyncCalls.get(dedupeKey)
+  if (existing) {
+    return existing
+  }
   const headers: Record<string, string> = {}
   if (token) {
     headers['Authorization'] = `Bearer ${token}`
   }
-  return apiClient<UserProfile>('/auth/sync', {
+  const req = apiClient<UserProfile>('/auth/sync', {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
+  }).finally(() => {
+    inFlightSyncCalls.delete(dedupeKey)
   })
+  inFlightSyncCalls.set(dedupeKey, req)
+  return req
 }
 
 export async function getCurrentUserProfile(token?: string | null): Promise<UserProfile> {
