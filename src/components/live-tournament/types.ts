@@ -2,7 +2,7 @@ import type { NormalizedTournament } from '../../services/tournaments'
 
 export type CompetitionFormat = 'BATTLE_ROYALE' | 'KNOCKOUT'
 export type ParticipantFormat = 'TEAM' | 'SOLO'
-export type TournamentLifecycle = 'LIVE' | 'SCHEDULED' | 'COMPLETED'
+export type TournamentLifecycle = 'LIVE' | 'PAUSED' | 'SCHEDULED' | 'COMPLETED'
 
 export interface LiveTournamentItem extends NormalizedTournament {
   competitionFormat: CompetitionFormat

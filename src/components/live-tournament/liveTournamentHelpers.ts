@@ -96,7 +96,7 @@ export function getTournamentRegistrationStatus(
 
 export function mapBackendKnockoutRounds(
   rawRounds: any[] | undefined,
-  tournamentStatus: 'LIVE' | 'SCHEDULED' | 'COMPLETED'
+  tournamentStatus: 'LIVE' | 'PAUSED' | 'SCHEDULED' | 'COMPLETED'
 ): KnockoutRound[] {
   if (!Array.isArray(rawRounds) || rawRounds.length === 0) return []
 

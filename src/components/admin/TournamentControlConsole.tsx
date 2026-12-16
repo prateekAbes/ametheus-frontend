@@ -64,16 +64,20 @@ const DEFAULT_POINTS_JSON = JSON.stringify(
   2,
 )
 
-function getTournamentDisplayStatus(raw?: string | null): 'Scheduled' | 'Live' | 'Completed' {
+function getTournamentDisplayStatus(
+  raw?: string | null,
+): 'Scheduled' | 'Live' | 'Paused' | 'Completed' {
   const s = (raw || '').toLowerCase()
   if (s === 'live' || s === 'ongoing' || s === 'in_progress') return 'Live'
-  if (s === 'completed' || s === 'concluded') return 'Completed'
+  if (s === 'paused' || s === 'pause' || s === 'on_hold' || s === 'frozen') return 'Paused'
+  if (s === 'completed' || s === 'concluded' || s === 'finished') return 'Completed'
   return 'Scheduled'
 }
 
 function getBoxFreeStatusTextClass(status?: string | null): string {
   const s = (status || '').toLowerCase()
   if (s === 'live') return 'text-live font-bold'
+  if (s === 'paused') return 'text-warn font-bold'
   if (s === 'completed' || s === 'approved') return 'text-ok font-bold'
   return 'text-dim font-medium'
 }
@@ -370,7 +374,9 @@ export function TournamentControlConsole({
     })
   }, [activeRound, structure])
 
-  const handleTournamentStatusTransition = async (nextStatus: 'Scheduled' | 'Live' | 'Completed') => {
+  const handleTournamentStatusTransition = async (
+    nextStatus: 'Scheduled' | 'Live' | 'Paused' | 'Completed',
+  ) => {
     if (!selectedTid) return
     setActionBusy(true)
     setBannerMsg(null)
@@ -381,6 +387,8 @@ export function TournamentControlConsole({
         text:
           nextStatus === 'Live'
             ? 'Tournament status set to Live. Live Desk is now unlocked.'
+            : nextStatus === 'Paused'
+            ? 'Tournament status set to Paused & broadcasted via /api/v1/ws/ticker.'
             : `Tournament status updated to ${nextStatus}.`,
       })
       onReloadAdminData()
@@ -758,6 +766,7 @@ export function TournamentControlConsole({
   const isBr = structure?.tournament.format === 'battle_royale'
   const displayTournamentStatus = getTournamentDisplayStatus(structure?.tournament.status)
   const isTournamentLive = displayTournamentStatus === 'Live'
+  const isTournamentPaused = displayTournamentStatus === 'Paused'
   const isTournamentCompleted = displayTournamentStatus === 'Completed'
 
   const activeRoundMatches = useMemo(() => {
@@ -765,6 +774,54 @@ export function TournamentControlConsole({
     const rid = activeRound.round_id || activeRound.id
     return adminMatches.filter((m) => m.round_id === rid)
   }, [activeRound, adminMatches])
+
+  const previousRoundWinners = useMemo(() => {
+    const allPool = structure?.previous_round_winners || []
+    if (!activeRound) return allPool
+    const curNum = Number(activeRound.round_number || 1)
+    const earlier = allPool.filter((w) => Number(w.source_round_number || 0) < curNum)
+    return curNum > 1 ? earlier : allPool
+  }, [structure?.previous_round_winners, activeRound])
+
+  const handleAssignPreviousWinnersToBrRound = () => {
+    if (!roundDraft || previousRoundWinners.length === 0) return
+    const nextKeys = [...roundDraft.participant_keys]
+    const existingByKey = new Map(roundDraft.standings.map((s) => [s.participant_key, s]))
+    const nextStandings = [...roundDraft.standings]
+    for (const pw of previousRoundWinners) {
+      if (!nextKeys.includes(pw.participant_key)) {
+        nextKeys.push(pw.participant_key)
+      }
+      if (!existingByKey.has(pw.participant_key)) {
+        nextStandings.push({
+          participant_key: pw.participant_key,
+          user_id: pw.user_id,
+          team_id: pw.team_id || null,
+          team_name: pw.team_name,
+          username: pw.username,
+          roster_user_ids: pw.roster_user_ids || [],
+          roster_members: pw.roster_members || [],
+          is_alive: true,
+          is_eliminated: false,
+          placement: null,
+          kills: 0,
+          zones_survived: 0,
+          zone_points: 0,
+          placement_points: 0,
+          bonus_points: 0,
+          total_points: 0,
+          rank: nextStandings.length + 1,
+          qualified: false,
+          auto_compute_total: true,
+        })
+      }
+    }
+    setRoundDraft({
+      ...roundDraft,
+      participant_keys: nextKeys,
+      standings: nextStandings,
+    })
+  }
 
   return (
     <div className="space-y-6">
@@ -834,6 +891,7 @@ export function TournamentControlConsole({
               <span className="text-dim uppercase text-[10px] block">Tournament Status</span>
               <span className={`inline-flex items-center gap-1.5 uppercase ${getBoxFreeStatusTextClass(displayTournamentStatus)}`}>
                 {isTournamentLive && <Dot c="bg-live" pulse />}
+                {isTournamentPaused && <Dot c="bg-warn" />}
                 {displayTournamentStatus}
               </span>
             </div>
@@ -841,17 +899,46 @@ export function TournamentControlConsole({
 
           <div className="flex flex-wrap items-center gap-2">
             {!isTournamentLive && !isTournamentCompleted && (
-              <button
-                type="button"
-                disabled={actionBusy}
-                onClick={() => handleTournamentStatusTransition('Live')}
-                className="border border-live bg-live px-3.5 py-1.5 font-bold uppercase text-void hover:brightness-110 cursor-pointer disabled:opacity-50"
-              >
-                Set Status: Live (Unlock Live Desk)
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => handleTournamentStatusTransition('Live')}
+                  className="border border-live bg-live px-3.5 py-1.5 font-bold uppercase text-void hover:brightness-110 cursor-pointer disabled:opacity-50"
+                >
+                  {isTournamentPaused ? 'Resume: Live' : 'Set Status: Live (Unlock Live Desk)'}
+                </button>
+                {!isTournamentPaused ? (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => handleTournamentStatusTransition('Paused')}
+                    className="border border-warn/60 px-3 py-1.5 uppercase text-warn hover:bg-warn/10 cursor-pointer disabled:opacity-50"
+                  >
+                    Set Paused
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => handleTournamentStatusTransition('Scheduled')}
+                    className="border border-white/20 px-3 py-1.5 uppercase text-dim hover:text-ink cursor-pointer disabled:opacity-50"
+                  >
+                    Set Scheduled
+                  </button>
+                )}
+              </>
             )}
             {isTournamentLive && (
               <>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => handleTournamentStatusTransition('Paused')}
+                  className="border border-warn bg-warn/15 px-3 py-1.5 font-bold uppercase text-warn hover:bg-warn/25 cursor-pointer disabled:opacity-50"
+                >
+                  Pause Tournament
+                </button>
                 <button
                   type="button"
                   disabled={actionBusy}
@@ -979,9 +1066,13 @@ export function TournamentControlConsole({
             </div>
           ) : !isTournamentLive ? (
             <div className="border border-dashed border-warn/40 bg-void p-8 text-center space-y-4">
-              <Hud className="text-warn block">LIVE DESK LOCKED</Hud>
+              <Hud className="text-warn block">
+                {isTournamentPaused ? 'TOURNAMENT PAUSED — LIVE DESK LOCKED' : 'LIVE DESK LOCKED'}
+              </Hud>
               <p className="text-ink/90 max-w-lg mx-auto">
-                {displayTournamentStatus === 'Scheduled'
+                {isTournamentPaused
+                  ? 'This tournament is currently Paused. Public Live tab shows "The match is currently not live". Resume status to Live when play continues.'
+                  : displayTournamentStatus === 'Scheduled'
                   ? 'Live Desk is locked while this tournament is Scheduled. Set the tournament status to Live to manage match scores.'
                   : 'Live Desk is locked while this tournament is Completed. Set the tournament status to Live to manage match scores.'}
               </p>
@@ -991,7 +1082,7 @@ export function TournamentControlConsole({
                 onClick={() => handleTournamentStatusTransition('Live')}
                 className="border border-live bg-live px-4 py-2 font-bold uppercase text-void hover:brightness-110 cursor-pointer disabled:opacity-50"
               >
-                Set Tournament Status to Live →
+                {isTournamentPaused ? 'Resume Tournament: Live →' : 'Set Tournament Status to Live →'}
               </button>
             </div>
           ) : (structure.rounds || []).length === 0 ? (
@@ -1567,8 +1658,46 @@ export function TournamentControlConsole({
                             </div>
                           </div>
 
-                          {inheritedParticipants.length > 0 && (
-                            <div className="border border-white/10 bg-void/40 p-3 space-y-2">
+                          {(inheritedParticipants.length > 0 || previousRoundWinners.length > 0) && (
+                            <div className="border border-white/10 bg-void/40 p-3 space-y-3">
+                              {previousRoundWinners.length > 0 && (
+                                <div className="border border-ok/30 bg-ok/5 p-3 space-y-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-ok font-bold uppercase text-[10px]">
+                                      Previous Round Winners / Qualified ({previousRoundWinners.length})
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={handleAssignPreviousWinnersToBrRound}
+                                      className="border border-ok bg-ok px-2.5 py-1 font-bold uppercase text-[10px] text-void hover:brightness-110 cursor-pointer"
+                                    >
+                                      + Add All Qualified to {roundDraft.name}
+                                    </button>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {previousRoundWinners.map((pw) => {
+                                      const checked = roundDraft.participant_keys.includes(pw.participant_key)
+                                      return (
+                                        <button
+                                          key={`${pw.source_round_id}-${pw.participant_key}`}
+                                          type="button"
+                                          onClick={() => handleToggleRoundParticipant(pw.participant_key)}
+                                          className={`border px-2 py-1 text-[11px] cursor-pointer ${
+                                            checked
+                                              ? 'border-ok bg-ok/20 text-ok font-bold'
+                                              : 'border-white/15 bg-surface text-ink hover:border-ok/60'
+                                          }`}
+                                        >
+                                          {checked ? '✓ ' : '+ '}
+                                          {pw.team_name} ({pw.source_round_name}
+                                          {pw.rank ? ` #${pw.rank}` : ''})
+                                        </button>
+                                      )
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <span className="text-dim uppercase text-[10px]">
                                   Round Lobby Roster ({roundDraft.participant_keys.length} / {inheritedParticipants.length}{' '}
@@ -1756,6 +1885,72 @@ export function TournamentControlConsole({
                               </div>
                             </div>
 
+                            {/* Dynamic Previous Round Winners Pool */}
+                            {previousRoundWinners.length > 0 && (
+                              <div className="border border-ok/30 bg-ok/5 p-3 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-ok font-bold uppercase text-[10px]">
+                                    Previous Round Winners Pool ({previousRoundWinners.length}) — Click to Fill Competitor A / B
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setNewElimMatch({
+                                        ...newElimMatch,
+                                        competitor_a_id: '',
+                                        competitor_b_id: '',
+                                      })
+                                    }
+                                    className="text-[10px] uppercase text-dim hover:text-ink cursor-pointer"
+                                  >
+                                    Clear Match Draft
+                                  </button>
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {previousRoundWinners.map((pw) => {
+                                    const pickedA = newElimMatch.competitor_a_id === pw.participant_key
+                                    const pickedB = newElimMatch.competitor_b_id === pw.participant_key
+                                    return (
+                                      <button
+                                        key={`${pw.source_round_id}-${pw.source_match_id || ''}-${pw.participant_key}`}
+                                        type="button"
+                                        onClick={() => {
+                                          if (!newElimMatch.competitor_a_id) {
+                                            setNewElimMatch({
+                                              ...newElimMatch,
+                                              competitor_a_id: pw.participant_key,
+                                            })
+                                          } else if (
+                                            !newElimMatch.is_bye &&
+                                            newElimMatch.competitor_a_id !== pw.participant_key &&
+                                            !newElimMatch.competitor_b_id
+                                          ) {
+                                            setNewElimMatch({
+                                              ...newElimMatch,
+                                              competitor_b_id: pw.participant_key,
+                                            })
+                                          } else if (newElimMatch.competitor_a_id === pw.participant_key) {
+                                            setNewElimMatch({ ...newElimMatch, competitor_a_id: '' })
+                                          } else if (newElimMatch.competitor_b_id === pw.participant_key) {
+                                            setNewElimMatch({ ...newElimMatch, competitor_b_id: '' })
+                                          }
+                                        }}
+                                        className={`border px-2.5 py-1 text-[11px] cursor-pointer ${
+                                          pickedA || pickedB
+                                            ? 'border-ok bg-ok/20 text-ok font-bold'
+                                            : 'border-white/15 bg-surface text-ink hover:border-ok/60'
+                                        }`}
+                                      >
+                                        {pickedA ? '[A] ' : pickedB ? '[B] ' : '+ '}
+                                        {pw.team_name} ({pw.source_round_name}
+                                        {pw.source_match_label ? ` · ${pw.source_match_label}` : ''})
+                                      </button>
+                                    )
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
                             {/* Add 2-Slot Match Form */}
                             <form
                               onSubmit={handleCreateElimMatch}
@@ -1769,11 +1964,22 @@ export function TournamentControlConsole({
                                   className="mt-1 w-full border border-white/15 bg-surface px-2.5 py-2 text-ink outline-none"
                                 >
                                   <option value="">TBD</option>
-                                  {inheritedParticipants.map((p) => (
-                                    <option key={p.participant_key} value={p.participant_key}>
-                                      {p.team_name} ({p.username})
-                                    </option>
-                                  ))}
+                                  {previousRoundWinners.length > 0 && (
+                                    <optgroup label="★ Previous Round Winners">
+                                      {previousRoundWinners.map((pw) => (
+                                        <option key={`pw-a-${pw.participant_key}`} value={pw.participant_key}>
+                                          {pw.team_name} ({pw.source_round_name})
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                  <optgroup label="All Inherited Roster">
+                                    {inheritedParticipants.map((p) => (
+                                      <option key={p.participant_key} value={p.participant_key}>
+                                        {p.team_name} ({p.username})
+                                      </option>
+                                    ))}
+                                  </optgroup>
                                 </select>
                               </div>
                               <div className="sm:col-span-3">
@@ -1785,11 +1991,22 @@ export function TournamentControlConsole({
                                   className="mt-1 w-full border border-white/15 bg-surface px-2.5 py-2 text-ink outline-none disabled:opacity-50"
                                 >
                                   <option value="">{newElimMatch.is_bye ? 'BYE' : 'TBD'}</option>
-                                  {inheritedParticipants.map((p) => (
-                                    <option key={p.participant_key} value={p.participant_key}>
-                                      {p.team_name} ({p.username})
-                                    </option>
-                                  ))}
+                                  {previousRoundWinners.length > 0 && (
+                                    <optgroup label="★ Previous Round Winners">
+                                      {previousRoundWinners.map((pw) => (
+                                        <option key={`pw-b-${pw.participant_key}`} value={pw.participant_key}>
+                                          {pw.team_name} ({pw.source_round_name})
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                  <optgroup label="All Inherited Roster">
+                                    {inheritedParticipants.map((p) => (
+                                      <option key={p.participant_key} value={p.participant_key}>
+                                        {p.team_name} ({p.username})
+                                      </option>
+                                    ))}
+                                  </optgroup>
                                 </select>
                               </div>
                               <div className="sm:col-span-2">
@@ -1859,11 +2076,22 @@ export function TournamentControlConsole({
                                             className="mt-1 w-full border border-white/15 bg-surface px-2 py-1.5 text-ink outline-none"
                                           >
                                             <option value="">TBD</option>
-                                            {inheritedParticipants.map((p) => (
-                                              <option key={p.participant_key} value={p.participant_key}>
-                                                {p.team_name}
-                                              </option>
-                                            ))}
+                                            {previousRoundWinners.length > 0 && (
+                                              <optgroup label="★ Previous Round Winners">
+                                                {previousRoundWinners.map((pw) => (
+                                                  <option key={`ed-pw-a-${pw.participant_key}`} value={pw.participant_key}>
+                                                    {pw.team_name} ({pw.source_round_name})
+                                                  </option>
+                                                ))}
+                                              </optgroup>
+                                            )}
+                                            <optgroup label="All Inherited Roster">
+                                              {inheritedParticipants.map((p) => (
+                                                <option key={p.participant_key} value={p.participant_key}>
+                                                  {p.team_name}
+                                                </option>
+                                              ))}
+                                            </optgroup>
                                           </select>
                                         </div>
                                         <div className="sm:col-span-3">
@@ -1875,11 +2103,22 @@ export function TournamentControlConsole({
                                             className="mt-1 w-full border border-white/15 bg-surface px-2 py-1.5 text-ink outline-none disabled:opacity-50"
                                           >
                                             <option value="">{draft.is_bye ? 'BYE' : 'TBD'}</option>
-                                            {inheritedParticipants.map((p) => (
-                                              <option key={p.participant_key} value={p.participant_key}>
-                                                {p.team_name}
-                                              </option>
-                                            ))}
+                                            {previousRoundWinners.length > 0 && (
+                                              <optgroup label="★ Previous Round Winners">
+                                                {previousRoundWinners.map((pw) => (
+                                                  <option key={`ed-pw-b-${pw.participant_key}`} value={pw.participant_key}>
+                                                    {pw.team_name} ({pw.source_round_name})
+                                                  </option>
+                                                ))}
+                                              </optgroup>
+                                            )}
+                                            <optgroup label="All Inherited Roster">
+                                              {inheritedParticipants.map((p) => (
+                                                <option key={p.participant_key} value={p.participant_key}>
+                                                  {p.team_name}
+                                                </option>
+                                              ))}
+                                            </optgroup>
                                           </select>
                                         </div>
                                         <div className="sm:col-span-2">

@@ -20,7 +20,7 @@ import type {
   TournamentLifecycle,
 } from '../components/live-tournament/types'
 
-const STATUS_FILTERS = ['ALL', 'LIVE', 'SCHEDULED', 'COMPLETED'] as const
+const STATUS_FILTERS = ['ALL', 'LIVE', 'PAUSED', 'SCHEDULED', 'COMPLETED'] as const
 type StatusFilter = (typeof STATUS_FILTERS)[number]
 
 /** Normalizes a backend tournament (merged with live engine summary if present) into LiveTournamentItem */
@@ -43,7 +43,9 @@ function toLiveTournamentItem(t: Tournament, engineMeta?: EngineTournamentSummar
   let lifecycleStatus: TournamentLifecycle = 'SCHEDULED'
   if (['LIVE', 'ONGOING', 'IN_PROGRESS'].includes(stUpper)) {
     lifecycleStatus = 'LIVE'
-  } else if (['COMPLETED', 'CONCLUDED'].includes(stUpper)) {
+  } else if (['PAUSED', 'PAUSE', 'ON_HOLD', 'FROZEN'].includes(stUpper)) {
+    lifecycleStatus = 'PAUSED'
+  } else if (['COMPLETED', 'CONCLUDED', 'FINISHED'].includes(stUpper)) {
     lifecycleStatus = 'COMPLETED'
   } else {
     lifecycleStatus = 'SCHEDULED'

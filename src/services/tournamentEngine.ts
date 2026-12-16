@@ -4,9 +4,11 @@ export type EngineTournamentFormat = 'elimination' | 'battle_royale'
 
 export type EngineTournamentStatus =
   | 'draft'
+  | 'scheduled'
   | 'registration_open'
   | 'registration_closed'
   | 'live'
+  | 'paused'
   | 'frozen'
   | 'completed'
   | 'cancelled'
@@ -128,6 +130,24 @@ export interface RatingAwardRecord {
   created_at?: string
 }
 
+export interface PreviousRoundWinnerItem {
+  participant_key: string
+  user_id: string
+  team_id?: string | null
+  team_name: string
+  username: string
+  roster_user_ids?: string[]
+  roster_members?: RosterMember[]
+  rank?: number | null
+  qualified?: boolean
+  rating?: number
+  source_round_id: string
+  source_round_name: string
+  source_round_number: number
+  source_match_id?: string | null
+  source_match_label?: string | null
+}
+
 export interface RoundStandingEntry {
   participant_key: string
   user_id: string
@@ -147,6 +167,9 @@ export interface RoundStandingEntry {
   total_points: number
   rank: number
   qualified: boolean
+  rating?: number
+  rating_delta?: number
+  rating_award_tags?: string[]
   auto_compute_total?: boolean
   auto_compute_placement?: boolean
   sync_kills_from_roster?: boolean
@@ -162,6 +185,7 @@ export interface ParentParticipantItem {
   username: string
   is_solo?: boolean
   seed?: number | null
+  rating?: number
 }
 
 export interface EngineRound {
@@ -178,6 +202,9 @@ export interface EngineRound {
   participants?: ParentParticipantItem[]
   standings?: RoundStandingEntry[]
   top_fragger?: TopFraggerSummary | null
+  is_completed?: boolean
+  winners?: PreviousRoundWinnerItem[]
+  rating_awards?: RatingAwardRecord[]
   matches?: EngineMatch[]
 }
 
@@ -198,6 +225,7 @@ export interface EngineParticipant {
   username: string
   is_solo?: boolean
   seed?: number | null
+  rating?: number
   checked_in: boolean
   checked_in_at?: string | null
   alive_count?: number | null
@@ -243,6 +271,7 @@ export interface EngineMatch {
   approved_at?: string | null
   updated_at?: string | null
   participants: EngineParticipant[]
+  rating_awards?: RatingAwardRecord[]
   // Only populated on admin or authorized participant /my-matches endpoints
   room_credentials?: { room_id?: string | null; room_password?: string | null } | null
   credentials_visible?: boolean
@@ -262,6 +291,7 @@ export interface EngineTournamentSummary {
   game_id?: string
   format: EngineTournamentFormat
   status: EngineTournamentStatus
+  display_status?: string
   registration_capacity: number
   max_teams?: number
   team_size: number
@@ -308,6 +338,7 @@ export interface EngineStructureResponse {
   stages: EngineStage[]
   rounds: EngineRound[]
   matches: EngineMatch[]
+  previous_round_winners?: PreviousRoundWinnerItem[]
 }
 
 export interface EngineStandingRow {
@@ -646,6 +677,7 @@ export async function fetchInheritedParticipants(tournamentId: string): Promise<
   default_lobby_capacity: number
   total_participants: number
   participants: ParentParticipantItem[]
+  previous_round_winners?: PreviousRoundWinnerItem[]
 }> {
   return apiClient(
     `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/participants`,
@@ -794,7 +826,7 @@ export async function deleteEliminationMatch(
 
 export async function transitionLiveTournamentStatus(
   tournamentId: string,
-  status: 'Scheduled' | 'Live' | 'Completed',
+  status: 'Scheduled' | 'Live' | 'Paused' | 'Completed',
 ): Promise<any> {
   return apiClient(
     `/admin/live-tournaments/${encodeURIComponent(tournamentId)}/status`,

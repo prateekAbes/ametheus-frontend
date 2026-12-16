@@ -10,6 +10,7 @@ interface LiveTournamentCardProps {
 
 export function LiveTournamentCard({ tournament, onSelect }: LiveTournamentCardProps) {
   const isLive = tournament.lifecycleStatus === 'LIVE'
+  const isPaused = tournament.lifecycleStatus === 'PAUSED'
   const isCompleted = tournament.lifecycleStatus === 'COMPLETED'
 
   const formattedDate = useMemo(() => {
@@ -60,11 +61,16 @@ export function LiveTournamentCard({ tournament, onSelect }: LiveTournamentCardP
 
           {/* Top Status and Format Badges Overlay */}
           <div className="absolute inset-x-3 top-3 flex items-center justify-between gap-2">
-            {/* Status Indicator */}
+            {/* Status Indicator (Operational Only — Scheduled / Live / Paused / Completed) */}
             {isLive ? (
               <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-live drop-shadow-[0_1px_4px_rgba(5,6,10,0.9)]">
                 <Dot c="bg-live" pulse />
-                LIVE NOW
+                LIVE
+              </span>
+            ) : isPaused ? (
+              <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-warn drop-shadow-[0_1px_4px_rgba(5,6,10,0.9)]">
+                <Dot c="bg-warn" />
+                PAUSED
               </span>
             ) : isCompleted ? (
               <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-ok drop-shadow-[0_1px_4px_rgba(5,6,10,0.9)]">
@@ -91,7 +97,11 @@ export function LiveTournamentCard({ tournament, onSelect }: LiveTournamentCardP
           {/* Participant Format Bottom Label */}
           <div className="absolute bottom-2 left-3">
             <span className="border border-white/20 bg-void/90 px-2 py-0.5 font-mono text-[10px] uppercase text-ink/80 backdrop-blur-sm">
-              {tournament.participantFormat === 'SOLO' ? 'Solo Contenders' : 'Team (Squad)'}
+              {tournament.participantFormat === 'SOLO'
+                ? 'Solo'
+                : String(tournament.participationModeRaw || '').toUpperCase().includes('DUO')
+                ? 'Duo'
+                : 'Squad / Team'}
             </span>
           </div>
         </div>
@@ -140,7 +150,15 @@ export function LiveTournamentCard({ tournament, onSelect }: LiveTournamentCardP
               : 'border-white/20 bg-surface text-ink hover:border-cyan hover:text-cyan'
           }`}
         >
-          <span>{isLive ? 'Watch Live Center' : isCompleted ? 'View Final Results' : 'View Tournament Details'}</span>
+          <span>
+            {isLive
+              ? 'Watch Live Center'
+              : isPaused
+              ? 'View Paused Match'
+              : isCompleted
+              ? 'View Match History'
+              : 'View Match Data'}
+          </span>
           <span>→</span>
         </Link>
       </div>
